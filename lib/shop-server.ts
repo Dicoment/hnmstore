@@ -174,10 +174,11 @@ const PROMO_FIRST = `CASE WHEN p.price_promo IS NOT NULL AND p.price_promo > 0 T
 
 const CATALOG_PAGE_SIZE = 12
 
-export function getCatalog(opts: { brand: string; model: string; tipe: string; sort: string; page: number }) {
+export function getCatalog(opts: { brand: string; model: string; tipe: string; sort: string; page: number; q?: string }) {
   const { brand, model, tipe, sort, page } = opts
+  const q = (opts.q ?? '').trim().slice(0, 60)
 
-  return cached(`catalog:${brand}|${model}|${tipe}|${sort}|${page}`, 20 * 1000, async () => {
+  return cached(`catalog:${brand}|${model}|${tipe}|${sort}|${page}|${q.toLowerCase()}`, 20 * 1000, async () => {
     const params: string[] = []
     const where = ['p.draft = false']
 
@@ -196,6 +197,12 @@ export function getCatalog(opts: { brand: string; model: string; tipe: string; s
       params.push(tipe)
       where.push(`p.type = $${params.length}`)
     }
+    // Pencarian: cocok ke nama produk, nama brand, atau nama kategori
+    if (q) {
+      params.push(`%${q.replace(/[\\%_]/g, '\\$&')}%`)
+      const n = params.length
+      where.push(`(p.name ILIKE $${n} OR b.name ILIKE $${n} OR m.name ILIKE $${n})`)
+    }
 
     const whereSql = `WHERE ${where.join(' AND ')}`
     const offset = (page - 1) * CATALOG_PAGE_SIZE
@@ -209,11 +216,18 @@ export function getCatalog(opts: { brand: string; model: string; tipe: string; s
          WHERE pss."productId" = p.id AND pss.stock > 0) AS sizes
       FROM public."Product" p
       LEFT JOIN public."Brand" b ON p."brandId" = b.id
+      LEFT JOIN public."Model" m ON p."modelId" = m.id
       ${whereSql}
       ORDER BY ${PROMO_FIRST}, ${orderSql}, p.id ASC
       LIMIT ${CATALOG_PAGE_SIZE} OFFSET ${offset}
     `
-    const countSql = `SELECT COUNT(*)::int AS count FROM public."Product" p ${whereSql}`
+    const countSql = `
+      SELECT COUNT(*)::int AS count
+      FROM public."Product" p
+      LEFT JOIN public."Brand" b ON p."brandId" = b.id
+      LEFT JOIN public."Model" m ON p."modelId" = m.id
+      ${whereSql}
+    `
 
     const [rows, count] = await Promise.all([
       pool.query(productSql, params),

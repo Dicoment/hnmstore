@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState, Suspense } from 'react'
 import { useSearchParams, useRouter, usePathname } from 'next/navigation'
 import Image from 'next/image'
-import { Loader2, Filter, ChevronDown } from 'lucide-react'
+import { Loader2, Filter, ChevronDown, X } from 'lucide-react'
 import ProductCard, { type ShopProduct } from '@/components/shop/ProductCard'
 import FilterSidebar, { type FilterOption } from '@/components/shop/FilterSidebar'
 import Pagination from '@/components/shop/Pagination'
@@ -25,13 +25,14 @@ function ShopContent() {
   const router = useRouter()
   const pathname = usePathname()
 
-  // URL adalah satu-satunya sumber filter: /produk?brand=asics&model=running&sort=price-low&page=2
+  // URL adalah satu-satunya sumber filter: /produk?brand=asics&model=running&sort=price-low&page=2&q=nike
   const brand = searchParams.get('brand') || 'all'
   const model = searchParams.get('model') || 'all'
   const tipeParam = searchParams.get('tipe')
   const tipe = isProductType(tipeParam) ? tipeParam : 'all'
   const sort = SORT_OPTIONS.find((o) => o.value === searchParams.get('sort')) ?? SORT_OPTIONS[0]
   const currentPage = Math.max(1, Math.floor(Number(searchParams.get('page')) || 1))
+  const q = (searchParams.get('q') || '').trim().slice(0, 60)
 
   const [products, setProducts] = useState<ShopProduct[]>([])
   const [totalItems, setTotalItems] = useState(0)
@@ -88,6 +89,7 @@ function ShopContent() {
           tipe,
           sort: sort.value,
           page: String(currentPage),
+          ...(q ? { q } : {}),
         })
         const res = await fetch(`/api/shop/products?${qs.toString()}`)
         const result = await res.json()
@@ -107,7 +109,7 @@ function ShopContent() {
 
     load()
     return () => { cancelled = true }
-  }, [brand, model, tipe, sort.value, currentPage])
+  }, [brand, model, tipe, sort.value, currentPage, q])
 
   const totalPages = Math.ceil(totalItems / ITEMS_PER_PAGE)
 
@@ -148,9 +150,21 @@ function ShopContent() {
         {/* 3. GRID (min-w-0 supaya konten lebar tidak mendesak sidebar) */}
         <main className="flex-1 w-full min-w-0">
           <div className="flex flex-col sm:flex-row items-center justify-between gap-4 mb-12 border-b-2 border-zinc-50 pb-6">
-            <p className="text-[11px] font-bold uppercase tracking-widest text-zinc-400">
-              Menampilkan <span className="text-black">{products.length} dari {totalItems}</span> Koleksi
-            </p>
+            <div className="flex flex-wrap items-center gap-3">
+              <p className="text-[11px] font-bold uppercase tracking-widest text-zinc-400">
+                Menampilkan <span className="text-black">{products.length} dari {totalItems}</span> Koleksi
+              </p>
+              {q && (
+                <button
+                  onClick={() => updateParams({ q: null, page: null })}
+                  className="flex items-center gap-2 bg-black text-white pl-4 pr-3 py-2 rounded-full text-[10px] font-bold uppercase tracking-widest hover:bg-zinc-800 transition-colors"
+                  aria-label="Hapus pencarian"
+                >
+                  Hasil untuk &quot;{q}&quot;
+                  <X size={12} />
+                </button>
+              )}
+            </div>
 
             <div className="relative group w-full sm:w-auto">
               <select
@@ -173,7 +187,7 @@ function ShopContent() {
             </div>
           ) : products.length === 0 ? (
             <p className="py-40 text-center text-[11px] font-bold uppercase tracking-widest text-zinc-400">
-              Belum ada produk untuk filter ini
+              {q ? `Tidak ada produk untuk "${q}"` : 'Belum ada produk untuk filter ini'}
             </p>
           ) : (
             <>
