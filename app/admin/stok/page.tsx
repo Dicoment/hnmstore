@@ -1,228 +1,372 @@
 'use client'
 
-import { useEffect, useState, useCallback } from 'react'
-import { Loader2, Save, Search, AlertCircle } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import Image from 'next/image'
+import Link from 'next/link'
+import { Loader2, Save, Search, History, X } from 'lucide-react'
 
-interface StockItem {
-  id: string
-  stock: number
-  sizeId: string
-  Size: { value: string }
-}
+const LOW_STOCK = 2 // stok 1 sampai 2 dianggap menipis
+const PAGE_STEP = 30
 
-interface ProductStock {
+type Toko = { id: string; name: string; slug: string }
+type SizeRow = { sizeId: string; value: string; stocks: Record<string, number> }
+type Product = {
   id: string
   name: string
-  images: string[]
-  ProductSizeStock: StockItem[]
+  images: string[] | null
+  type: string | null
+  brand_id: string
+  brand_name: string
+  sizes: SizeRow[]
 }
+type Me = { id: string; name: string; role: string | null; tokoId: string | null }
+type Notice = { type: 'ok' | 'error'; text: string }
 
-// Helper: jalankan SQL dan lempar error kalau database menolak
-const runSql = async (sql: string, params: any[] = []) => {
-  const res = await fetch('/api/vps-db', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sql, params })
-  })
-  const result = await res.json()
-  if (!res.ok || result.error) throw new Error(result.error || 'Query gagal')
-  return result.data as any[]
-}
+const keyOf = (productId: string, sizeId: string, tokoId: string) => `${productId}|${sizeId}|${tokoId}`
 
 export default function StokHnMStore() {
-  const [products, setProducts] = useState<ProductStock[]>([])
-  // Stok awal saat halaman dimuat, untuk tahu baris mana yang benar-benar diubah
-  const [originalStock, setOriginalStock] = useState<Record<string, number>>({})
+  const [me, setMe] = useState<Me | null>(null)
+  const [tokos, setTokos] = useState<Toko[]>([])
+  const [products, setProducts] = useState<Product[]>([])
+  const [tokoId, setTokoId] = useState('')
+  // Perubahan yang belum disimpan: { "produk|ukuran|toko": stokBaru }
+  const [edits, setEdits] = useState<Record<string, number>>({})
+
   const [loading, setLoading] = useState(true)
-  const [isSaving, setIsSaving] = useState(false)
-  const [searchTerm, setSearchTerm] = useState('')
+  const [loadError, setLoadError] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [notice, setNotice] = useState<Notice | null>(null)
 
-  const fetchStokData = useCallback(async () => {
+  const [search, setSearch] = useState('')
+  const [tipe, setTipe] = useState<'all' | 'sepatu' | 'baju'>('all')
+  const [brand, setBrand] = useState('all')
+  const [status, setStatus] = useState<'all' | 'habis' | 'menipis'>('all')
+  const [visible, setVisible] = useState(PAGE_STEP)
+
+  const load = useCallback(async () => {
     try {
-      setLoading(true)
-      const sql = `
-        SELECT 
-          p.id, p.name, p.images,
-          json_agg(json_build_object(
-            'id', pss.id,
-            'stock', pss.stock,
-            'sizeId', pss."sizeId",
-            'Size', json_build_object('value', s.value)
-          ) ORDER BY s.value ASC) as "ProductSizeStock"
-        FROM public."Product" p
-        JOIN public."ProductSizeStock" pss ON p.id = pss."productId"
-        JOIN public."Size" s ON s.id = pss."sizeId"
-        GROUP BY p.id
-      `
-      const rows = await runSql(sql)
-
-      if (rows) {
-        const sortedData = rows.sort((a: any, b: any) => {
-          const aLow = a.ProductSizeStock.some((s: any) => s.stock < 5) ? 0 : 1
-          const bLow = b.ProductSizeStock.some((s: any) => s.stock < 5) ? 0 : 1
-          return aLow - bLow
-        })
-        setProducts(sortedData)
-
-        const originals: Record<string, number> = {}
-        sortedData.forEach((p: ProductStock) =>
-          p.ProductSizeStock.forEach((s) => { originals[s.id] = s.stock })
-        )
-        setOriginalStock(originals)
+      const res = await fetch('/api/admin/stok', { cache: 'no-store' })
+      if (res.status === 401) {
+        setLoadError('Sesi login habis, silakan login ulang.')
+        return
       }
-    } catch (err) {
-      console.error(err)
+      const json = await res.json()
+      if (!res.ok) throw new Error(json.error || 'Gagal memuat stok')
+      setMe(json.me)
+      setTokos(json.tokos)
+      setProducts(json.products)
+      setLoadError('')
+      setTokoId((cur) => cur || json.me.tokoId || json.tokos[0]?.id || '')
+    } catch (err: any) {
+      setLoadError(err?.message || 'Gagal memuat stok')
     } finally {
       setLoading(false)
     }
   }, [])
 
-  useEffect(() => { fetchStokData() }, [fetchStokData])
+  useEffect(() => { load() }, [load])
 
-  const handleUpdateStock = (pIndex: number, sIndex: number, newVal: string) => {
-    const updated = [...products]
-    updated[pIndex].ProductSizeStock[sIndex].stock = Math.max(0, parseInt(newVal) || 0)
-    setProducts(updated)
+  // Pesan hilang sendiri setelah 4 detik
+  useEffect(() => {
+    if (!notice) return
+    const t = setTimeout(() => setNotice(null), 4000)
+    return () => clearTimeout(t)
+  }, [notice])
+
+  // Filter berubah: tampilkan dari awal lagi
+  useEffect(() => { setVisible(PAGE_STEP) }, [search, tipe, brand, status, tokoId])
+
+  // Peringatan kalau menutup halaman saat masih ada perubahan
+  const changeCount = Object.keys(edits).length
+  useEffect(() => {
+    if (changeCount === 0) return
+    const warn = (e: BeforeUnloadEvent) => { e.preventDefault() }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [changeCount])
+
+  const visibleTokos = useMemo(
+    () => (me?.tokoId ? tokos.filter((t) => t.id === me.tokoId) : tokos),
+    [tokos, me]
+  )
+
+  const brands = useMemo(() => {
+    const map = new Map<string, string>()
+    products.forEach((p) => map.set(p.brand_id, p.brand_name))
+    return Array.from(map, ([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name))
+  }, [products])
+
+  // Filter memakai stok yang sudah tersimpan, supaya kartu tidak hilang saat sedang mengetik
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    return products.filter((p) => {
+      if (q && !p.name.toLowerCase().includes(q)) return false
+      if (tipe !== 'all' && (p.type || '').toLowerCase() !== tipe) return false
+      if (brand !== 'all' && p.brand_id !== brand) return false
+      if (status !== 'all') {
+        const saved = p.sizes.map((s) => s.stocks[tokoId] ?? 0)
+        if (status === 'habis' && saved.some((n) => n > 0)) return false
+        if (status === 'menipis' && !saved.some((n) => n >= 1 && n <= LOW_STOCK)) return false
+      }
+      return true
+    })
+  }, [products, search, tipe, brand, status, tokoId])
+
+  const setStock = (p: Product, s: SizeRow, raw: string) => {
+    const n = Math.min(100000, Math.max(0, parseInt(raw) || 0))
+    const key = keyOf(p.id, s.sizeId, tokoId)
+    const original = s.stocks[tokoId] ?? 0
+    setEdits((prev) => {
+      const next = { ...prev }
+      if (n === original) delete next[key]
+      else next[key] = n
+      return next
+    })
   }
 
-  async function saveAllStok() {
-    setIsSaving(true)
+  async function save() {
+    setSaving(true)
+    setNotice(null)
     try {
-      // Identitas admin dari token login (server), bukan localStorage
-      const meRes = await fetch('/api/me')
-      const me = await meRes.json()
-      const adminId: string | null = me?.id ?? null
-      if (!meRes.ok || !adminId) {
-        alert('Sesi login tidak valid, silakan login ulang.')
-        return
+      const byToko: Record<string, { productId: string; sizeId: string; stock: number }[]> = {}
+      for (const [key, stock] of Object.entries(edits)) {
+        const [productId, sizeId, tId] = key.split('|')
+        ;(byToko[tId] ??= []).push({ productId, sizeId, stock })
       }
 
-      let changedCount = 0
-
-      for (const p of products) {
-        for (const s of p.ProductSizeStock) {
-          // Lewati baris yang tidak diubah
-          if (originalStock[s.id] === s.stock) continue
-
-          const rows = await runSql(
-            `SELECT stock FROM public."ProductSizeStock" WHERE id = $1`,
-            [s.id]
-          )
-          const oldStock = rows?.[0]?.stock
-          if (oldStock === undefined || oldStock === s.stock) continue
-
-          await runSql(
-            `UPDATE public."ProductSizeStock" SET stock = $1 WHERE id = $2`,
-            [s.stock, s.id]
-          )
-          await runSql(
-            `INSERT INTO public."StockLog" (product_name, size_value, old_stock, new_stock, type, notes, created_by, created_at) 
-             VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())`,
-            [
-              p.name,
-              s.Size.value,
-              oldStock,
-              s.stock,
-              s.stock > oldStock ? 'MASUK' : 'KOREKSI',
-              'Penyesuaian stok manual',
-              adminId
-            ]
-          )
-          changedCount++
-        }
+      let saved = 0
+      for (const [tId, changes] of Object.entries(byToko)) {
+        const res = await fetch('/api/admin/stok', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ tokoId: tId, changes }),
+        })
+        const json = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(json.error || 'Gagal menyimpan stok')
+        saved += json.saved ?? 0
       }
 
-      if (changedCount === 0) {
-        alert('Tidak ada perubahan stok.')
-      } else {
-        alert(`Inventori & History berhasil diperbarui (${changedCount} perubahan)!`)
-      }
-      fetchStokData()
+      setEdits({})
+      await load()
+      setNotice({ type: 'ok', text: saved ? `${saved} perubahan stok tersimpan` : 'Tidak ada perubahan stok' })
     } catch (err: any) {
-      console.error(err)
-      alert('Gagal simpan: ' + (err?.message || ''))
+      setNotice({ type: 'error', text: err?.message || 'Gagal menyimpan stok' })
     } finally {
-      setIsSaving(false)
+      setSaving(false)
     }
   }
 
-  const filteredProducts = products.filter(p => p.name.toLowerCase().includes(searchTerm.toLowerCase()))
+  const chip = (active: boolean) =>
+    `px-4 py-2.5 rounded-xl text-[10px] font-bold uppercase tracking-widest border transition-all whitespace-nowrap ${
+      active ? 'bg-black text-white border-black' : 'bg-white text-gray-500 border-gray-200 hover:border-black hover:text-black'
+    }`
 
-  if (loading) return <div className="h-screen flex items-center justify-center bg-white text-black text-xs font-bold uppercase tracking-widest"><Loader2 className="animate-spin mr-3" /> Syncing Database...</div>
+  if (loading) {
+    return (
+      <div className="h-screen flex items-center justify-center bg-white text-black text-xs font-bold uppercase tracking-widest">
+        <Loader2 className="animate-spin mr-3" /> Memuat stok...
+      </div>
+    )
+  }
+
+  if (loadError && products.length === 0) {
+    return (
+      <div className="h-screen flex flex-col items-center justify-center gap-4 bg-white text-black text-xs font-bold uppercase tracking-widest">
+        <p>{loadError}</p>
+        <button onClick={() => { setLoading(true); load() }} className="bg-black text-white px-6 py-3 rounded-xl">Coba lagi</button>
+      </div>
+    )
+  }
+
+  const otherTokos = tokos.filter((t) => t.id !== tokoId)
+  const shown = filtered.slice(0, visible)
 
   return (
     <div className="min-h-screen bg-white text-black font-sans w-full overflow-x-hidden">
-      {/* HEADER NAV - RESPONSIVE PADDING */}
-      <div className="border-b border-gray-100 px-4 lg:px-10 py-6 flex flex-col md:flex-row items-center justify-between sticky top-0 z-50 bg-white/90 backdrop-blur-md w-full gap-4">
+      {/* HEADER */}
+      <div className="border-b border-gray-100 px-4 lg:px-10 py-5 sticky top-0 z-40 bg-white/90 backdrop-blur-md space-y-4">
+        <div className="flex items-center justify-between gap-4">
+          <div>
+            <h1 className="text-2xl lg:text-3xl font-bold uppercase tracking-tighter leading-none">Stok</h1>
+            <p className="text-[10px] text-gray-400 uppercase tracking-widest font-bold mt-2">
+              {filtered.length} produk
+            </p>
+          </div>
+          <Link
+            href="/admin/stok/history"
+            className="flex items-center gap-2 bg-gray-50 border border-gray-100 px-4 py-3 rounded-xl text-[10px] font-bold uppercase tracking-widest hover:bg-gray-100 transition-all"
+          >
+            <History size={14} /> Riwayat
+          </Link>
+        </div>
 
-        <button
-          onClick={saveAllStok}
-          disabled={isSaving}
-          className="w-full md:w-auto bg-black text-white px-8 py-4 rounded-xl text-xs font-bold uppercase tracking-widest shadow-xl active:scale-95 transition-all flex items-center justify-center gap-3 disabled:bg-gray-200"
-        >
-          {isSaving ? <Loader2 className="animate-spin" size={16} /> : <Save size={16} />} Simpan Inventori
-        </button>
+        {/* PILIH TOKO */}
+        <div className="flex gap-2 overflow-x-auto">
+          {visibleTokos.map((t) => (
+            <button key={t.id} onClick={() => setTokoId(t.id)} className={chip(tokoId === t.id)}>
+              {t.name}
+            </button>
+          ))}
+        </div>
       </div>
 
-      <div className="w-full px-4 lg:px-10 py-6 lg:py-8 space-y-6 lg:space-y-8">
-        {/* SEARCH BAR - CLEAN UI */}
+      <div className="w-full px-4 lg:px-10 py-6 space-y-5 pb-40">
+        {/* CARI */}
         <div className="relative w-full">
           <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400" size={18} />
           <input
             type="text"
-            placeholder="CARI NAMA SEPATU..."
+            value={search}
+            placeholder="CARI NAMA PRODUK..."
             className="w-full pl-12 pr-4 py-4 bg-gray-50 border border-gray-100 rounded-2xl outline-none text-xs font-bold uppercase tracking-wider focus:ring-1 focus:ring-black transition-all text-black"
-            onChange={(e) => setSearchTerm(e.target.value)}
+            onChange={(e) => setSearch(e.target.value)}
           />
         </div>
 
-        {/* LIST AREA - RESPONSIVE CARDS */}
-        <div className="space-y-4 lg:space-y-6 pb-20">
-          {filteredProducts.map((p) => {
-            const pIdx = products.findIndex(x => x.id === p.id)
+        {/* FILTER */}
+        <div className="flex flex-wrap gap-2 items-center">
+          {(['all', 'sepatu', 'baju'] as const).map((t) => (
+            <button key={t} onClick={() => setTipe(t)} className={chip(tipe === t)}>
+              {t === 'all' ? 'Semua' : t === 'sepatu' ? 'Sepatu' : 'Baju'}
+            </button>
+          ))}
+          <span className="hidden sm:block w-px h-6 bg-gray-200 mx-1" />
+          {(['all', 'habis', 'menipis'] as const).map((s) => (
+            <button key={s} onClick={() => setStatus(s)} className={chip(status === s)}>
+              {s === 'all' ? 'Semua stok' : s === 'habis' ? 'Habis' : 'Menipis'}
+            </button>
+          ))}
+          <select
+            value={brand}
+            onChange={(e) => setBrand(e.target.value)}
+            className="px-4 py-2.5 rounded-xl text-[10px] font-bold uppercase tracking-widest border border-gray-200 bg-white outline-none cursor-pointer hover:border-black"
+          >
+            <option value="all">Semua brand</option>
+            {brands.map((b) => (
+              <option key={b.id} value={b.id}>{b.name}</option>
+            ))}
+          </select>
+        </div>
+
+        {/* DAFTAR PRODUK */}
+        <div className="space-y-3">
+          {shown.map((p) => {
+            const total = p.sizes.reduce((sum, s) => sum + (edits[keyOf(p.id, s.sizeId, tokoId)] ?? s.stocks[tokoId] ?? 0), 0)
             return (
-              <div key={p.id} className="flex flex-col md:flex-row gap-4 lg:gap-8 bg-white border border-gray-100 p-4 lg:p-8 rounded-2xl hover:border-black transition-all group shadow-sm">
-                {/* IMAGE WRAPPER */}
-                <div className="w-full md:w-32 lg:w-40 aspect-square relative rounded-xl overflow-hidden border border-gray-100 shrink-0 bg-gray-50">
-                  <Image src={p.images?.[0] ? `/uploads/${p.images[0]}` : '/placeholder.png'} alt={p.name} fill className="object-cover group-hover:scale-102 transition-transform duration-500" unoptimized />
+              <div key={p.id} className="flex gap-4 bg-white border border-gray-100 p-4 rounded-2xl shadow-sm">
+                <div className="w-16 h-16 lg:w-20 lg:h-20 relative rounded-xl overflow-hidden border border-gray-100 shrink-0 bg-gray-50">
+                  <Image
+                    src={p.images?.[0] ? `/uploads/${p.images[0]}` : '/placeholder.png'}
+                    alt={p.name}
+                    fill
+                    className="object-cover"
+                    unoptimized
+                  />
                 </div>
 
-                {/* CONTENT WRAPPER */}
                 <div className="flex-1 min-w-0">
-                  <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
-                    <h2 className="font-bold text-black uppercase text-base lg:text-xl tracking-tight leading-none truncate max-w-full">{p.name}</h2>
-                    {p.ProductSizeStock.some(s => s.stock < 5) && (
-                      <div className="flex items-center gap-2 bg-red-50 text-red-600 px-3 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-widest border border-red-100 animate-pulse shrink-0">
-                        <AlertCircle size={12} /> Low Stock
-                      </div>
-                    )}
+                  <div className="flex items-start justify-between gap-3 mb-3">
+                    <div className="min-w-0">
+                      <h2 className="font-bold uppercase text-sm lg:text-base tracking-tight leading-tight truncate">{p.name}</h2>
+                      <p className="text-[10px] text-gray-400 uppercase tracking-widest font-bold mt-1">
+                        {p.brand_name}{p.type ? ` • ${p.type}` : ''}
+                      </p>
+                    </div>
+                    <span
+                      className={`shrink-0 px-3 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-widest border ${
+                        total === 0 ? 'bg-red-50 text-red-600 border-red-100' : 'bg-gray-50 text-gray-500 border-gray-100'
+                      }`}
+                    >
+                      {total === 0 ? 'Habis' : `Total ${total}`}
+                    </span>
                   </div>
 
-                  {/* SIZE GRID - RESPONSIVE COLUMNS */}
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 xl:grid-cols-8 gap-3">
-                    {p.ProductSizeStock.map((s, sIdx) => (
-                      <div key={s.id} className={`p-3 rounded-xl border transition-all ${s.stock < 5 ? 'bg-red-50 border-red-200' : 'bg-gray-50 border-gray-100 hover:border-black'}`}>
-                        <p className={`text-[10px] font-bold uppercase mb-1 tracking-widest ${s.stock < 5 ? 'text-red-600' : 'text-gray-400'}`}>SZ {s.Size?.value}</p>
-                        <input
-                          type="number"
-                          value={s.stock}
-                          onChange={(e) => handleUpdateStock(pIdx, sIdx, e.target.value)}
-                          className={`w-full bg-transparent outline-none font-bold text-lg ${s.stock < 5 ? 'text-red-700' : 'text-black'}`}
-                        />
-                      </div>
-                    ))}
+                  <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 xl:grid-cols-8 gap-2">
+                    {p.sizes.map((s) => {
+                      const key = keyOf(p.id, s.sizeId, tokoId)
+                      const changed = key in edits
+                      const val = edits[key] ?? s.stocks[tokoId] ?? 0
+                      const tone =
+                        val === 0
+                          ? 'bg-red-50 border-red-200 text-red-700'
+                          : val <= LOW_STOCK
+                          ? 'bg-amber-50 border-amber-200 text-amber-700'
+                          : 'bg-gray-50 border-gray-100 text-black'
+                      return (
+                        <div key={s.sizeId} className={`p-2.5 rounded-xl border transition-all ${tone} ${changed ? 'ring-2 ring-black' : ''}`}>
+                          <p className="text-[10px] font-bold uppercase tracking-widest opacity-60">SZ {s.value}</p>
+                          <input
+                            type="number"
+                            inputMode="numeric"
+                            min={0}
+                            value={val}
+                            onFocus={(e) => e.target.select()}
+                            onChange={(e) => setStock(p, s, e.target.value)}
+                            className="w-full bg-transparent outline-none font-bold text-lg"
+                          />
+                          {otherTokos.length > 0 && (
+                            <p className="text-[9px] text-gray-400 font-bold uppercase tracking-wider mt-0.5">
+                              {otherTokos.map((t) => `${t.name}: ${s.stocks[t.id] ?? 0}`).join(' • ')}
+                            </p>
+                          )}
+                        </div>
+                      )
+                    })}
                   </div>
                 </div>
               </div>
             )
           })}
 
-          {filteredProducts.length === 0 && (
-            <div className="text-center py-32 border border-dashed border-gray-200 rounded-3xl text-gray-300 font-bold uppercase text-[10px] tracking-widest">Barang tidak ditemukan</div>
+          {filtered.length === 0 && (
+            <div className="text-center py-32 border border-dashed border-gray-200 rounded-3xl text-gray-300 font-bold uppercase text-[10px] tracking-widest">
+              Barang tidak ditemukan
+            </div>
+          )}
+
+          {filtered.length > visible && (
+            <button
+              onClick={() => setVisible((v) => v + PAGE_STEP)}
+              className="w-full py-4 rounded-2xl border border-gray-200 text-[10px] font-bold uppercase tracking-widest hover:border-black transition-all"
+            >
+              Tampilkan lebih banyak ({filtered.length - visible} lagi)
+            </button>
           )}
         </div>
       </div>
+
+      {/* PESAN */}
+      {notice && (
+        <div
+          className={`fixed top-24 left-1/2 -translate-x-1/2 z-50 px-6 py-3 rounded-xl text-[11px] font-bold uppercase tracking-widest shadow-xl ${
+            notice.type === 'ok' ? 'bg-black text-white' : 'bg-red-600 text-white'
+          }`}
+        >
+          {notice.text}
+        </div>
+      )}
+
+      {/* TOMBOL SIMPAN MELAYANG: muncul kalau ada perubahan */}
+      {changeCount > 0 && (
+        <div className="fixed right-4 lg:right-10 bottom-24 lg:bottom-8 z-50 flex items-center gap-2">
+          <button
+            onClick={() => setEdits({})}
+            disabled={saving}
+            className="bg-white border border-gray-200 text-black p-4 rounded-2xl shadow-xl active:scale-95 transition-all disabled:opacity-50"
+            aria-label="Batalkan perubahan"
+          >
+            <X size={16} />
+          </button>
+          <button
+            onClick={save}
+            disabled={saving}
+            className="bg-black text-white px-7 py-4 rounded-2xl text-xs font-bold uppercase tracking-widest shadow-2xl active:scale-95 transition-all flex items-center gap-3 disabled:bg-gray-400"
+          >
+            {saving ? <Loader2 className="animate-spin" size={16} /> : <Save size={16} />}
+            Simpan ({changeCount})
+          </button>
+        </div>
+      )}
 
       <style jsx global>{`
         input::-webkit-outer-spin-button, input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
