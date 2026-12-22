@@ -4,21 +4,14 @@ import { useState, useEffect } from 'react'
 import { CheckCircle2, Loader2, ShoppingBag } from 'lucide-react'
 import { useRouter } from 'next/navigation'
 
-// Helper: jalankan SQL dan lempar error kalau database menolak
-const runSql = async (sql: string, params: any[] = []) => {
-  const res = await fetch('/api/vps-db', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sql, params })
-  })
-  const result = await res.json()
-  if (!res.ok || result.error) throw new Error(result.error || 'Query gagal')
-  return result.data as any[]
-}
+const CART_KEY = 'hnm_temp_cart'
+const CART_TOKO_KEY = 'hnm_temp_toko'
 
 export default function CheckoutPage() {
   const router = useRouter()
   const [cart, setCart] = useState<any[]>([])
+  const [tokoId, setTokoId] = useState('')
+  const [tokoName, setTokoName] = useState('')
   const [customerName, setCustomerName] = useState('')
   const [whatsapp, setWhatsapp] = useState('')
   const [discount, setDiscount] = useState(0)
@@ -28,81 +21,70 @@ export default function CheckoutPage() {
   const [isProcessing, setIsProcessing] = useState(false)
 
   useEffect(() => {
-    const saved = localStorage.getItem('hnm_temp_cart')
-    if (saved) setCart(JSON.parse(saved))
-    else router.push('/admin/pos')
+    try {
+      const saved = localStorage.getItem(CART_KEY)
+      const savedToko = localStorage.getItem(CART_TOKO_KEY)
+      if (!saved || !savedToko) {
+        router.push('/admin/pos')
+        return
+      }
+      setCart(JSON.parse(saved))
+      setTokoId(savedToko)
+    } catch {
+      router.push('/admin/pos')
+    }
   }, [router])
+
+  // Nama toko untuk ditampilkan
+  useEffect(() => {
+    if (!tokoId) return
+    fetch('/api/vps-db', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sql: `SELECT name FROM public."Toko" WHERE id = $1`, params: [tokoId] })
+    })
+      .then((r) => r.json())
+      .then((res) => setTokoName(res.data?.[0]?.name || ''))
+      .catch(console.error)
+  }, [tokoId])
 
   const subtotal = cart.reduce((sum, item) => sum + (item.price * item.quantity), 0)
   const total = Math.max(0, subtotal - discount)
 
   const handleFinish = async () => {
+    if (isProcessing) return
     if (!customerName) return alert("Nama Seller/Pelanggan wajib diisi!")
     if (isDebt && !dueDate) return alert("Pilih tanggal jatuh tempo!")
     if (!isDebt && !paymentMethod) return alert("Pilih metode pembayaran!")
 
     setIsProcessing(true)
     try {
-      // Ambil identitas kasir dari token login (server), bukan localStorage
-      const meRes = await fetch('/api/me')
-      const me = await meRes.json()
-      const adminId: string | null = me?.id ?? null
-      if (!meRes.ok || !adminId) {
-        alert("Sesi login tidak valid, silakan login ulang.")
-        setIsProcessing(false)
-        return
-      }
-
-      for (const item of cart) {
-        // 1. Ambil stok lama untuk audit log
-        const oldRows = await runSql(
-          `SELECT stock FROM public."ProductSizeStock" WHERE id = $1`,
-          [item.stockId]
-        )
-        const oldStock = oldRows?.[0]?.stock || 0
-
-        // 2. Potong Stok
-        await runSql(
-          `UPDATE public."ProductSizeStock" SET stock = stock - $1 WHERE id = $2`,
-          [item.quantity, item.stockId]
-        )
-
-        // 3. Catat Mutasi (Gunakan 'TERJUAL' agar warna di UI sesuai)
-        await runSql(
-          `INSERT INTO public."StockLog" (product_name, size_value, old_stock, new_stock, type, notes, created_by, created_at) 
-           VALUES ($1, $2, $3, $4, 'TERJUAL', $5, $6, NOW())`,
-          [
-            item.name,
-            item.size,
-            oldStock,
-            oldStock - item.quantity,
-            `Penjualan ke ${customerName}`,
-            adminId
-          ]
-        )
-      }
-
-      // 4. Simpan Transaksi Utama
-      await runSql(
-        `INSERT INTO public."Transactions" (customer, whatsapp, subtotal, discount, total, items, items_count, created_by, status, payment_status, due_date, payment_method) 
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'SUCCESS', $9, $10, $11)`,
-        [
-          customerName,
+      // Semua proses (potong stok, mutasi, transaksi) dikerjakan server dalam satu transaksi
+      const res = await fetch('/api/admin/pos/checkout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tokoId,
+          customer: customerName,
           whatsapp,
-          subtotal,
           discount,
-          total,
-          JSON.stringify(cart),
-          cart.length,
-          adminId,
-          isDebt ? 'HUTANG' : 'LUNAS',
-          dueDate || null,
-          isDebt ? 'HUTANG' : paymentMethod
-        ]
-      )
+          isDebt,
+          dueDate: dueDate || null,
+          paymentMethod,
+          items: cart.map((i) => ({
+            stockId: i.stockId,
+            quantity: i.quantity,
+            price: i.price,
+            image: i.image ?? null,
+          })),
+        }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(json.error || 'Checkout gagal')
 
       alert("Transaksi Sukses & Mutasi Tercatat!")
-      localStorage.removeItem('hnm_temp_cart')
+      localStorage.removeItem(CART_KEY)
+      localStorage.removeItem(CART_TOKO_KEY)
       router.push(isDebt ? '/admin/pos/hutang' : '/admin/pos/riwayat')
     } catch (e: any) {
       console.error(e)
@@ -117,7 +99,12 @@ export default function CheckoutPage() {
       <div className="max-w-7xl mx-auto p-5 lg:p-12 pb-32 lg:pb-12">
 
         <div className="grid grid-cols-1 lg:grid-cols-12 text-center gap-10">
-          <h1 className='lg:col-span-12 lg:text-4xl text-3xl font-bold text-gray-800'>Halaman Checkout</h1>
+          <div className="lg:col-span-12 space-y-2">
+            <h1 className='lg:text-4xl text-3xl font-bold text-gray-800'>Halaman Checkout</h1>
+            {tokoName && (
+              <p className="text-xs font-bold uppercase tracking-widest text-gray-400">Penjualan di {tokoName}</p>
+            )}
+          </div>
           {/* FORM INPUT */}
           <div className="lg:col-span-8 space-y-8">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -156,7 +143,7 @@ export default function CheckoutPage() {
 
             <div className="space-y-3">
               <label className="text-xs font-bold uppercase text-gray-400 tracking-widest">Diskon (Rp)</label>
-              <input type="number" value={discount} onChange={(e)=>setDiscount(Number(e.target.value))} className="w-full px-5 py-4 bg-gray-50 rounded-2xl text-sm font-bold outline-none border-none shadow-sm text-red-600"/>
+              <input type="number" value={discount} onChange={(e)=>setDiscount(Math.max(0, Number(e.target.value) || 0))} className="w-full px-5 py-4 bg-gray-50 rounded-2xl text-sm font-bold outline-none border-none shadow-sm text-red-600"/>
             </div>
 
             <div className="space-y-4">

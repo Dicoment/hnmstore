@@ -23,6 +23,11 @@ async function runSql(sql: string, params: any[] = []) {
 }
 
 const PAGE_SIZE = 8
+const LAST_TOKO_KEY = 'hnm_pos_toko'   // toko terakhir yang dipakai kasir
+const CART_TOKO_KEY = 'hnm_temp_toko'  // toko milik keranjang yang sedang dibawa ke checkout
+const CART_KEY = 'hnm_temp_cart'
+
+type Toko = { id: string; name: string }
 
 export default function POSPage() {
   const router = useRouter()
@@ -34,11 +39,40 @@ export default function POSPage() {
   const [productLimit, setProductLimit] = useState(PAGE_SIZE)
   const [hasMoreProducts, setHasMoreProducts] = useState(true)
   const [isSidebarOpen, setIsSidebarOpen] = useState(false)
+  const [tokos, setTokos] = useState<Toko[]>([])
+  const [tokoId, setTokoId] = useState('')
   const reqId = useRef(0)
 
   const subtotal = cart.reduce((sum, item) => sum + ((item.price || 0) * (item.quantity || 0)), 0)
 
-  const fetchProducts = useCallback(async (currentLimit: number, search: string) => {
+  // Daftar toko + pilih toko awal
+  useEffect(() => {
+    runSql(`SELECT id, name FROM public."Toko" ORDER BY sort_order, name`)
+      .then((rows) => {
+        setTokos(rows)
+        const ids = rows.map((r) => r.id)
+        let pick = ''
+        try {
+          const hasCart = (JSON.parse(localStorage.getItem(CART_KEY) || '[]') || []).length > 0
+          const cartToko = localStorage.getItem(CART_TOKO_KEY)
+          const last = localStorage.getItem(LAST_TOKO_KEY)
+          if (hasCart && cartToko && ids.includes(cartToko)) {
+            pick = cartToko // kembali dari checkout: toko keranjang tetap sama
+          } else {
+            if (hasCart) {
+              // keranjang lama tanpa catatan toko: tidak aman dipakai
+              localStorage.removeItem(CART_KEY)
+              setCart([])
+            }
+            if (last && ids.includes(last)) pick = last
+          }
+        } catch { /* abaikan */ }
+        setTokoId(pick || rows[0]?.id || '')
+      })
+      .catch((err) => setError(err.message || 'Gagal memuat daftar toko'))
+  }, [])
+
+  const fetchProducts = useCallback(async (currentLimit: number, search: string, tId: string) => {
     const myReq = ++reqId.current
     try {
       setLoading(true)
@@ -49,10 +83,10 @@ export default function POSPage() {
                 FROM public."Product" p
                 JOIN public."ProductSizeStock" pss ON p.id = pss."productId"
                 JOIN public."Size" s ON s.id = pss."sizeId"
-                WHERE p.name ILIKE $2
+                WHERE p.name ILIKE $2 AND pss.toko_id = $3
                 GROUP BY p.id, p.name, p.price_regular, p.price_promo, p.images
                 ORDER BY p.name ASC LIMIT $1`,
-        [currentLimit + 1, `%${search}%`]
+        [currentLimit + 1, `%${search}%`, tId]
       )
       // Ada request yang lebih baru: hasil ini sudah usang, abaikan
       if (myReq !== reqId.current) return
@@ -67,13 +101,14 @@ export default function POSPage() {
     }
   }, [])
 
-  // Ganti pencarian -> kembali ke batas awal (bukan terus 40, 48, ...)
-  useEffect(() => { setProductLimit(PAGE_SIZE) }, [searchTerm])
+  // Ganti pencarian atau toko -> kembali ke batas awal
+  useEffect(() => { setProductLimit(PAGE_SIZE) }, [searchTerm, tokoId])
 
   useEffect(() => {
-    const delayDebounceFn = setTimeout(() => fetchProducts(productLimit, searchTerm), 300)
+    if (!tokoId) return
+    const delayDebounceFn = setTimeout(() => fetchProducts(productLimit, searchTerm, tokoId), 300)
     return () => clearTimeout(delayDebounceFn)
-  }, [searchTerm, productLimit, fetchProducts])
+  }, [searchTerm, productLimit, tokoId, fetchProducts])
 
   useEffect(() => {
     if (typeof window !== 'undefined' && window.matchMedia('(min-width: 1024px)').matches) setIsSidebarOpen(true)
@@ -82,12 +117,24 @@ export default function POSPage() {
   // Kembali dari checkout: pulihkan keranjang yang tadi disimpan
   useEffect(() => {
     try {
-      const saved = localStorage.getItem('hnm_temp_cart')
+      const saved = localStorage.getItem(CART_KEY)
       if (!saved) return
       const parsed = JSON.parse(saved)
       if (Array.isArray(parsed) && parsed.length > 0) setCart(parsed)
     } catch { /* data rusak: abaikan, mulai keranjang kosong */ }
   }, [])
+
+  const changeToko = (id: string) => {
+    if (id === tokoId) return
+    if (cart.length > 0 && !confirm('Ganti toko akan mengosongkan keranjang. Lanjutkan?')) return
+    setCart([])
+    try {
+      localStorage.removeItem(CART_KEY)
+      localStorage.removeItem(CART_TOKO_KEY)
+      localStorage.setItem(LAST_TOKO_KEY, id)
+    } catch { /* abaikan */ }
+    setTokoId(id)
+  }
 
   const addToCart = (product: any, ss: any) => {
     if (ss.stock <= 0) return alert('Stok Habis!')
@@ -118,7 +165,9 @@ export default function POSPage() {
 
   const handleProceedToCheckout = () => {
     if (cart.length === 0) return alert("Pilih produk dulu!")
-    localStorage.setItem('hnm_temp_cart', JSON.stringify(cart))
+    localStorage.setItem(CART_KEY, JSON.stringify(cart))
+    localStorage.setItem(CART_TOKO_KEY, tokoId)
+    localStorage.setItem(LAST_TOKO_KEY, tokoId)
     router.push('/admin/pos/checkout')
   }
 
@@ -146,16 +195,35 @@ export default function POSPage() {
       {/* 2. AREA UTAMA */}
       <main className="flex-1 flex flex-col min-w-0 bg-gray-50/30">
         <header className="flex items-center gap-2 p-2 lg:px-8 border-b border-gray-100 bg-white sticky top-0 z-10">
-          <button onClick={() => setIsSidebarOpen(!isSidebarOpen)} className="p-3 bg-black text-white rounded-xl shadow-lg">
+          <button onClick={() => setIsSidebarOpen(!isSidebarOpen)} className="p-3 bg-black text-white rounded-xl shadow-lg shrink-0">
             <Menu size={20}/>
           </button>
-          <div className="flex-1 max-w-xl relative">
+
+          {/* PILIH TOKO */}
+          {tokos.length > 0 && (
+            <div className="flex shrink-0 border border-gray-200 rounded-xl overflow-hidden text-xs font-bold uppercase">
+              {tokos.map((t) => (
+                <button
+                  key={t.id}
+                  onClick={() => changeToko(t.id)}
+                  className={`px-3 py-3.5 border-r border-gray-200 last:border-r-0 transition-colors ${
+                    tokoId === t.id ? 'bg-black text-white' : 'bg-white text-gray-500 hover:bg-gray-50'
+                  }`}
+                >
+                  <span className="sm:hidden">{t.name.replace(/toko\s*/i, 'T')}</span>
+                  <span className="hidden sm:inline">{t.name}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="flex-1 max-w-xl relative min-w-0">
             <SearchIcon className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400" size={16} />
             <input
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="CARI SEPATU..."
+              placeholder="CARI PRODUK..."
               className="w-full pl-12 pr-10 py-4 bg-gray-50 rounded-xl text-xs font-bold uppercase outline-none border-none"
             />
             {loading && (
