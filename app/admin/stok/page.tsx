@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import Image from 'next/image'
 import Link from 'next/link'
-import { Loader2, Save, Search, History, X } from 'lucide-react'
+import { Loader2, Save, Search, History, X, Plus } from 'lucide-react'
 
 const LOW_STOCK = 2 // stok 1 sampai 2 dianggap menipis
 const PAGE_STEP = 30
@@ -31,6 +31,8 @@ export default function StokHnMStore() {
   const [tokoId, setTokoId] = useState('')
   // Perubahan yang belum disimpan: { "produk|ukuran|toko": stokBaru }
   const [edits, setEdits] = useState<Record<string, number>>({})
+  // Produk yang baru ditambahkan ke sebuah toko dan belum punya stok tersimpan: "toko|produk"
+  const [addedKeys, setAddedKeys] = useState<string[]>([])
 
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
@@ -42,6 +44,9 @@ export default function StokHnMStore() {
   const [brand, setBrand] = useState('all')
   const [status, setStatus] = useState<'all' | 'habis' | 'menipis'>('all')
   const [visible, setVisible] = useState(PAGE_STEP)
+
+  const [showPicker, setShowPicker] = useState(false)
+  const [pickerQuery, setPickerQuery] = useState('')
 
   const load = useCallback(async () => {
     try {
@@ -73,8 +78,9 @@ export default function StokHnMStore() {
     return () => clearTimeout(t)
   }, [notice])
 
-  // Filter berubah: tampilkan dari awal lagi
+  // Filter atau toko berubah: tampilkan dari awal lagi
   useEffect(() => { setVisible(PAGE_STEP) }, [search, tipe, brand, status, tokoId])
+  useEffect(() => { setShowPicker(false); setPickerQuery('') }, [tokoId])
 
   // Peringatan kalau menutup halaman saat masih ada perubahan
   const changeCount = Object.keys(edits).length
@@ -89,17 +95,25 @@ export default function StokHnMStore() {
     () => (me?.tokoId ? tokos.filter((t) => t.id === me.tokoId) : tokos),
     [tokos, me]
   )
+  const currentToko = tokos.find((t) => t.id === tokoId)
+
+  // Produk "ada di toko ini" kalau sudah punya baris stok di toko itu (walau 0) atau baru ditambahkan
+  const inToko = useCallback(
+    (p: Product) => p.sizes.some((s) => tokoId in s.stocks) || addedKeys.includes(`${tokoId}|${p.id}`),
+    [tokoId, addedKeys]
+  )
 
   const brands = useMemo(() => {
     const map = new Map<string, string>()
-    products.forEach((p) => map.set(p.brand_id, p.brand_name))
+    products.filter(inToko).forEach((p) => map.set(p.brand_id, p.brand_name))
     return Array.from(map, ([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name))
-  }, [products])
+  }, [products, inToko])
 
   // Filter memakai stok yang sudah tersimpan, supaya kartu tidak hilang saat sedang mengetik
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
     return products.filter((p) => {
+      if (!inToko(p)) return false
       if (q && !p.name.toLowerCase().includes(q)) return false
       if (tipe !== 'all' && (p.type || '').toLowerCase() !== tipe) return false
       if (brand !== 'all' && p.brand_id !== brand) return false
@@ -110,7 +124,24 @@ export default function StokHnMStore() {
       }
       return true
     })
-  }, [products, search, tipe, brand, status, tokoId])
+  }, [products, search, tipe, brand, status, tokoId, inToko])
+
+  // Produk yang belum ada di toko ini, untuk tombol "Tambah produk"
+  const candidates = useMemo(() => {
+    const q = pickerQuery.trim().toLowerCase()
+    if (!q) return []
+    return products.filter((p) => !inToko(p) && p.name.toLowerCase().includes(q)).slice(0, 8)
+  }, [products, pickerQuery, inToko])
+
+  const addProduct = (p: Product) => {
+    setAddedKeys((prev) => [...prev, `${tokoId}|${p.id}`])
+    setPickerQuery('')
+    setShowPicker(false)
+    setSearch('')
+    setTipe('all')
+    setBrand('all')
+    setStatus('all')
+  }
 
   const setStock = (p: Product, s: SizeRow, raw: string) => {
     const n = Math.min(100000, Math.max(0, parseInt(raw) || 0))
@@ -148,6 +179,7 @@ export default function StokHnMStore() {
 
       setEdits({})
       await load()
+      setAddedKeys([])
       setNotice({ type: 'ok', text: saved ? `${saved} perubahan stok tersimpan` : 'Tidak ada perubahan stok' })
     } catch (err: any) {
       setNotice({ type: 'error', text: err?.message || 'Gagal menyimpan stok' })
@@ -180,6 +212,7 @@ export default function StokHnMStore() {
 
   const otherTokos = tokos.filter((t) => t.id !== tokoId)
   const shown = filtered.slice(0, visible)
+  const noFilter = !search && tipe === 'all' && brand === 'all' && status === 'all'
 
   return (
     <div className="min-h-screen bg-white text-black font-sans w-full overflow-x-hidden">
@@ -189,7 +222,7 @@ export default function StokHnMStore() {
           <div>
             <h1 className="text-2xl lg:text-3xl font-bold uppercase tracking-tighter leading-none">Stok</h1>
             <p className="text-[10px] text-gray-400 uppercase tracking-widest font-bold mt-2">
-              {filtered.length} produk
+              {filtered.length} produk di {currentToko?.name}
             </p>
           </div>
           <Link
@@ -246,7 +279,60 @@ export default function StokHnMStore() {
               <option key={b.id} value={b.id}>{b.name}</option>
             ))}
           </select>
+          <button
+            onClick={() => setShowPicker((v) => !v)}
+            className="sm:ml-auto flex items-center gap-2 px-4 py-2.5 rounded-xl text-[10px] font-bold uppercase tracking-widest border-2 border-black hover:bg-black hover:text-white transition-all"
+          >
+            <Plus size={14} /> Tambah produk
+          </button>
         </div>
+
+        {/* TAMBAH PRODUK KE TOKO INI */}
+        {showPicker && (
+          <div className="border-2 border-black rounded-2xl p-4 space-y-3">
+            <p className="text-[10px] font-bold uppercase tracking-widest text-gray-500">
+              Cari produk yang belum ada di {currentToko?.name}
+            </p>
+            <input
+              autoFocus
+              type="text"
+              value={pickerQuery}
+              placeholder="KETIK NAMA PRODUK..."
+              onChange={(e) => setPickerQuery(e.target.value)}
+              className="w-full px-4 py-3 bg-gray-50 border border-gray-100 rounded-xl outline-none text-xs font-bold uppercase tracking-wider focus:ring-1 focus:ring-black"
+            />
+            {pickerQuery.trim() && candidates.length === 0 && (
+              <p className="text-[10px] font-bold uppercase tracking-widest text-gray-300 py-2">
+                Tidak ada produk yang cocok, atau sudah ada di toko ini
+              </p>
+            )}
+            <div className="space-y-2">
+              {candidates.map((p) => (
+                <button
+                  key={p.id}
+                  onClick={() => addProduct(p)}
+                  className="w-full flex items-center gap-3 p-2 rounded-xl border border-gray-100 hover:border-black text-left transition-all"
+                >
+                  <div className="w-10 h-10 relative rounded-lg overflow-hidden bg-gray-50 shrink-0">
+                    <Image
+                      src={p.images?.[0] ? `/uploads/${p.images[0]}` : '/placeholder.png'}
+                      alt={p.name}
+                      fill
+                      className="object-cover"
+                      unoptimized
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold uppercase truncate">{p.name}</p>
+                    <p className="text-[10px] text-gray-400 font-bold uppercase tracking-widest">
+                      {p.brand_name}{p.type ? ` • ${p.type}` : ''}
+                    </p>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* DAFTAR PRODUK */}
         <div className="space-y-3">
@@ -319,8 +405,10 @@ export default function StokHnMStore() {
           })}
 
           {filtered.length === 0 && (
-            <div className="text-center py-32 border border-dashed border-gray-200 rounded-3xl text-gray-300 font-bold uppercase text-[10px] tracking-widest">
-              Barang tidak ditemukan
+            <div className="text-center py-32 border border-dashed border-gray-200 rounded-3xl text-gray-300 font-bold uppercase text-[10px] tracking-widest leading-loose px-6">
+              {noFilter
+                ? `Belum ada produk di ${currentToko?.name}. Klik "Tambah produk" untuk memasukkan produk dari katalog.`
+                : 'Barang tidak ditemukan'}
             </div>
           )}
 
