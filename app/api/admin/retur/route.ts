@@ -36,7 +36,7 @@ async function getUserId(req: NextRequest): Promise<string | null> {
 
 /**
  * POST /api/admin/retur   body: { id: "uuid transaksi", reason: "alasan" }
- * Satu transaksi database: kembalikan stok, catat StockLog, ubah status RETURNED.
+ * Satu transaksi database: kembalikan stok, catat StockLog (lengkap dengan toko), ubah status RETURNED.
  * Gagal di tengah jalan = semuanya dibatalkan (ROLLBACK).
  */
 export async function POST(req: NextRequest) {
@@ -84,7 +84,7 @@ export async function POST(req: NextRequest) {
       }
 
       const stockRes = await client.query(
-        `SELECT stock FROM public."ProductSizeStock" WHERE id = $1::uuid FOR UPDATE`,
+        `SELECT stock, toko_id FROM public."ProductSizeStock" WHERE id = $1::uuid FOR UPDATE`,
         [item.stockId]
       )
       if (!stockRes.rows[0]) {
@@ -99,9 +99,9 @@ export async function POST(req: NextRequest) {
 
       await client.query(
         `INSERT INTO public."StockLog"
-           (product_name, size_value, old_stock, new_stock, type, notes, created_by, created_at)
-         VALUES ($1, $2, $3, $4, 'RETUR', $5, $6, NOW())`,
-        [item.name, String(item.size ?? ''), oldStock, oldStock + qty, `Retur Seller: ${reason}`, userId]
+           (product_name, size_value, old_stock, new_stock, type, notes, created_by, toko_id, created_at)
+         VALUES ($1, $2, $3, $4, 'RETUR', $5, $6, $7, NOW())`,
+        [item.name, String(item.size ?? ''), oldStock, oldStock + qty, `Retur Seller: ${reason}`, userId, stockRes.rows[0].toko_id]
       )
     }
 

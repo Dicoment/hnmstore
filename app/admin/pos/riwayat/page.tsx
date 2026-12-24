@@ -23,11 +23,16 @@ const runSql = async (sql: string, params: any[] = []) => {
   return result.data as any[]
 }
 
+type Toko = { id: string; name: string }
+
 export default function RiwayatTransaksiPage() {
   const [data, setData] = useState<any[]>([])
   const [loading, setLoading] = useState(true)
+  const [searchInput, setSearchInput] = useState('')
   const [search, setSearch] = useState('')
   const [employeeId, setEmployeeId] = useState('')
+  const [tokoId, setTokoId] = useState('')
+  const [tokos, setTokos] = useState<Toko[]>([])
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
 
@@ -44,6 +49,22 @@ export default function RiwayatTransaksiPage() {
   const [isReturning, setIsReturning] = useState(false)
   const [returnFile, setReturnFile] = useState<File | null>(null)
 
+  // Daftar toko untuk tombol filter
+  useEffect(() => {
+    runSql(`SELECT id, name FROM public."Toko" ORDER BY sort_order, name`)
+      .then(setTokos)
+      .catch(console.error)
+  }, [])
+
+  // Jeda 0,4 detik setelah selesai mengetik, baru cari ke database
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setSearch(searchInput)
+      setCurrentPage(1)
+    }, 400)
+    return () => clearTimeout(t)
+  }, [searchInput])
+
   const fetchRiwayat = useCallback(async () => {
     try {
       setLoading(true)
@@ -53,6 +74,7 @@ export default function RiwayatTransaksiPage() {
         SELECT 
           t.*, 
           p.full_name AS admin_name,
+          tk.name AS toko_name,
           COUNT(*) OVER() as full_count,
           (
             SELECT images FROM public."Product" 
@@ -65,10 +87,12 @@ export default function RiwayatTransaksiPage() {
           ) as product_images
         FROM public."Transactions" t 
         LEFT JOIN public."Profiles" p ON p.id = t.created_by
+        LEFT JOIN public."Toko" tk ON tk.id = t.toko_id
         WHERE (t.customer ILIKE $1 OR t.id::text ILIKE $1)
           AND ($4::uuid IS NULL OR t.created_by = $4::uuid)
           AND ($5::date IS NULL OR (t.created_at AT TIME ZONE 'Asia/Jakarta')::date >= $5::date)
           AND ($6::date IS NULL OR (t.created_at AT TIME ZONE 'Asia/Jakarta')::date <= $6::date)
+          AND ($7::uuid IS NULL OR t.toko_id = $7::uuid)
         ORDER BY t.created_at DESC 
         LIMIT $2 OFFSET $3
       `
@@ -79,7 +103,8 @@ export default function RiwayatTransaksiPage() {
         offset,
         employeeId || null,
         dateFrom || null,
-        dateTo || null
+        dateTo || null,
+        tokoId || null
       ])
       setData(rows || [])
       setTotalData(Number(rows?.[0]?.full_count) || 0)
@@ -90,50 +115,23 @@ export default function RiwayatTransaksiPage() {
     } finally {
       setLoading(false)
     }
-  }, [search, currentPage, pageSize, employeeId, dateFrom, dateTo])
+  }, [search, currentPage, pageSize, employeeId, tokoId, dateFrom, dateTo])
 
   useEffect(() => { fetchRiwayat() }, [fetchRiwayat])
 
+  // Retur dikerjakan server dalam satu transaksi: stok kembali, mutasi tercatat, status berubah
   const handleProcessReturn = async () => {
     if (!selectedTx || !returnReason) return alert('Alasan wajib diisi!')
     if (selectedTx.status === 'RETURNED') return alert('Transaksi ini sudah diretur!')
     setIsReturning(true)
     try {
-      // Identitas admin dari token login (server), bukan localStorage
-      const meRes = await fetch('/api/me')
-      const me = await meRes.json()
-      const adminId: string | null = me?.id ?? null
-      if (!meRes.ok || !adminId) {
-        alert('Sesi login tidak valid, silakan login ulang.')
-        setIsReturning(false)
-        return
-      }
-
-      const items = typeof selectedTx.items === 'string' ? JSON.parse(selectedTx.items) : selectedTx.items
-
-      for (const item of items) {
-        const stRows = await runSql(
-          `SELECT stock FROM public."ProductSizeStock" WHERE id = $1`,
-          [item.stockId]
-        )
-        const currentSt = stRows?.[0]?.stock || 0
-
-        await runSql(
-          `UPDATE public."ProductSizeStock" SET stock = stock + $1 WHERE id = $2`,
-          [item.quantity, item.stockId]
-        )
-
-        await runSql(
-          `INSERT INTO public."StockLog" (product_name, size_value, old_stock, new_stock, type, notes, created_by, created_at) 
-           VALUES ($1, $2, $3, $4, 'RETUR', $5, $6, NOW())`,
-          [item.name, item.size, currentSt, currentSt + item.quantity, `Retur: ${returnReason}`, adminId]
-        )
-      }
-
-      await runSql(
-        `UPDATE public."Transactions" SET status = 'RETURNED', return_reason = $2 WHERE id = $1`,
-        [selectedTx.id, returnReason]
-      )
+      const res = await fetch('/api/admin/retur', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: selectedTx.id, reason: returnReason })
+      })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(json.error || 'Retur gagal')
 
       alert('Retur Berhasil & Mutasi Stok Dicatat!')
       setShowRetur(false)
@@ -162,6 +160,23 @@ export default function RiwayatTransaksiPage() {
           />
         </div>
 
+        {/* FILTER TOKO */}
+        {tokos.length > 0 && (
+          <div className="inline-flex border border-gray-300 rounded-md overflow-hidden text-sm font-medium">
+            {[{ id: '', name: 'Semua toko' }, ...tokos].map((t) => (
+              <button
+                key={t.id || 'all'}
+                onClick={() => { setTokoId(t.id); setCurrentPage(1) }}
+                className={`px-4 py-2 border-r border-gray-300 last:border-r-0 transition-colors ${
+                  tokoId === t.id ? 'bg-zinc-900 text-white' : 'bg-white text-zinc-700 hover:bg-zinc-50'
+                }`}
+              >
+                {t.name}
+              </button>
+            ))}
+          </div>
+        )}
+
         <div className="flex flex-col xl:flex-row gap-3 w-full">
           <EmployeeFilter
             value={employeeId}
@@ -176,9 +191,10 @@ export default function RiwayatTransaksiPage() {
             <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400" size={18} />
             <input
               type="text"
+              value={searchInput}
               placeholder="CARI NAMA / INV..."
               className="w-full pl-12 pr-4 py-3.5 bg-gray-50 rounded-xl text-xs uppercase outline-none border-none shadow-sm font-bold"
-              onChange={(e) => { setSearch(e.target.value); setCurrentPage(1) }}
+              onChange={(e) => setSearchInput(e.target.value)}
             />
           </div>
         </div>
@@ -186,7 +202,7 @@ export default function RiwayatTransaksiPage() {
 
       {/* TABLE DESKTOP */}
       <div className="hidden lg:block border border-gray-100 rounded-2xl overflow-hidden shadow-sm bg-white">
-        <TableCustom headers={['Waktu', 'Foto', 'Pelanggan', 'Kasir', 'Total', 'Status', 'Aksi']} loading={loading}>
+        <TableCustom headers={['Waktu', 'Foto', 'Pelanggan', 'Kasir', 'Toko', 'Total', 'Status', 'Aksi']} loading={loading}>
           {data.map((tx) => (
             <tr key={tx.id} className="hover:bg-gray-50 transition-all border-b border-gray-50">
               <td className="p-5 text-xs">
@@ -207,6 +223,7 @@ export default function RiwayatTransaksiPage() {
                 <p className="text-[11px] text-gray-400 uppercase">INV-{tx.id.toString().slice(0, 8)}</p>
               </td>
               <td className="p-5 text-xs uppercase">{tx.admin_name || '-'}</td>
+              <td className="p-5 text-xs uppercase">{tx.toko_name || '-'}</td>
               <td className={`p-5 text-sm ${tx.status === 'RETURNED' ? 'text-gray-300 line-through' : 'text-black'}`}>RP {Number(tx.total).toLocaleString()}</td>
               <td className="p-5">
                 <span className={`text-[11px] px-3 py-1.5 rounded-lg uppercase ${tx.status === 'RETURNED' ? 'bg-gray-100 text-gray-400' : tx.payment_status === 'HUTANG' ? 'bg-red-50 text-red-600' : 'bg-green-50 text-green-600'}`}>
@@ -239,6 +256,7 @@ export default function RiwayatTransaksiPage() {
                   <p className="text-xs uppercase text-black truncate pr-4">{tx.customer}</p>
                   <p className="text-[11px] text-gray-400 uppercase">INV-{tx.id.toString().slice(0, 8)}</p>
                   <p className="text-[11px] text-gray-400 uppercase">Kasir: {tx.admin_name || '-'}</p>
+                  <p className="text-[11px] text-gray-400 uppercase">Toko: {tx.toko_name || '-'}</p>
                   <p className="text-sm mt-1 text-black">RP {Number(tx.total).toLocaleString()}</p>
                 </div>
               </div>
