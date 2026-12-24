@@ -6,7 +6,7 @@ import {
   ShoppingCart, Settings, LogOut, User, ImageIcon, Users, 
   MessageSquare, ChevronRight, Boxes, FileBarChart, Menu, 
   X as CloseIcon, RefreshCcw, History, Globe, ArrowLeft,
-  LayoutGrid
+  LayoutGrid, Store
 } from "lucide-react"
 import Link from "next/link"
 import { usePathname, useRouter } from 'next/navigation'
@@ -159,6 +159,7 @@ export default function AdminLayout({
           <SidebarItem href="/admin/media" icon={<ImageIcon size={18} />} label="Media Manager" collapsed={collapsed} mobileOpen={mobileOpen} active={pathname === '/admin/media'} />
           <SidebarItem href="/admin/tim" icon={<Users size={18} />} label="Kelola Tim" collapsed={collapsed} mobileOpen={mobileOpen} active={pathname === '/admin/tim'} />
           <SidebarItem href="/admin/wa-settings" icon={<MessageSquare size={18} />} label="WhatsApp Admin" collapsed={collapsed} mobileOpen={mobileOpen} active={pathname === '/admin/wa-settings'} />
+          <SidebarItem href="/admin/pengaturan-toko" icon={<Store size={18} />} label="Pengaturan Toko" collapsed={collapsed} mobileOpen={mobileOpen} active={pathname === '/admin/pengaturan-toko'} />
         </nav>
 
         <div className="p-4 border-t border-gray-100 bg-gray-50/50">
