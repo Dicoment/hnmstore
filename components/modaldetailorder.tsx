@@ -1,6 +1,6 @@
 'use client'
 
-import { X, ShoppingBag, User, Smartphone, ImageIcon, UserCheck, Printer } from 'lucide-react'
+import { X, ShoppingBag, User, Smartphone, ImageIcon, UserCheck, Printer, Store } from 'lucide-react'
 import Image from 'next/image'
 
 interface ModalDetailOrderProps {
@@ -8,6 +8,9 @@ interface ModalDetailOrderProps {
   onClose: () => void
   selectedTx: any
 }
+
+// Dipakai kalau alamat toko belum diisi di tabel Toko
+const DEFAULT_ALAMAT = 'Banyuputih, Kalinyamatan, Kabupaten Jepara, Jawa Tengah'
 
 const rupiah = (n: number | string) => 'Rp ' + Number(n || 0).toLocaleString('id-ID')
 
@@ -25,7 +28,32 @@ export default function ModalDetailOrder({ show, onClose, selectedTx }: ModalDet
   // Parsing items dari JSON string ke array object
   const items = typeof selectedTx.items === 'string' ? JSON.parse(selectedTx.items) : selectedTx.items
 
-  const handlePrint = () => {
+  const handlePrint = async () => {
+    // Ambil nama, alamat, dan WA toko untuk dicetak di struk
+    let tokoName: string = selectedTx.toko_name || ''
+    let tokoAddress = ''
+    let tokoWa = ''
+    if (selectedTx.toko_id) {
+      try {
+        const res = await fetch('/api/vps-db', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            sql: `SELECT name, address, whatsapp FROM public."Toko" WHERE id = $1`,
+            params: [selectedTx.toko_id]
+          })
+        })
+        const json = await res.json()
+        const t = json?.data?.[0]
+        if (t) {
+          tokoName = t.name || tokoName
+          tokoAddress = t.address || ''
+          tokoWa = t.whatsapp || ''
+        }
+      } catch { /* kalau gagal, pakai nilai cadangan */ }
+    }
+    const alamat = tokoAddress || DEFAULT_ALAMAT
+
     const tgl = new Date(selectedTx.created_at)
     const tanggal = tgl.toLocaleDateString('id-ID', { day: '2-digit', month: 'long', year: 'numeric' })
     const jam = tgl.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
@@ -73,9 +101,11 @@ export default function ModalDetailOrder({ show, onClose, selectedTx }: ModalDet
 <body>
   <div class="center">
     <div class="brand">HNM STORE</div>
+    ${tokoName ? `<div class="muted"><b>${esc(tokoName)}</b></div>` : ''}
     <div class="muted">Resi Penjualan</div>
-    <div class="muted">Banyuputih, Kalinyamatan, Kabupaten Jepara, Jawa Tengah</div>
-</div>
+    <div class="muted">${esc(alamat)}</div>
+    ${tokoWa ? `<div class="muted">WA ${esc(tokoWa)}</div>` : ''}
+  </div>
   <div class="line"></div>
 
   <div class="row"><span>No</span><span>INV-${esc(selectedTx.id.toString().slice(0, 8).toUpperCase())}</span></div>
@@ -172,6 +202,11 @@ export default function ModalDetailOrder({ show, onClose, selectedTx }: ModalDet
             {selectedTx.admin_name && (
               <div className="flex items-center gap-3 text-blue-500">
                 <UserCheck size={16} /> Kasir: {selectedTx.admin_name}
+              </div>
+            )}
+            {selectedTx.toko_name && (
+              <div className="flex items-center gap-3 text-blue-500">
+                <Store size={16} /> Toko: {selectedTx.toko_name}
               </div>
             )}
             <div className="text-blue-300 leading-none mt-1 text-[10px]">

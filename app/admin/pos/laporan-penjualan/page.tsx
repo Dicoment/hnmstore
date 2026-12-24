@@ -22,7 +22,7 @@ const runSql = async (sql: string, params: any[] = []) => {
 }
 
 // Filter bersama untuk ringkasan dan tabel
-// $1 = cari, $2 = karyawan, $3 = dari tanggal, $4 = sampai tanggal (zona waktu WIB)
+// $1 = cari, $2 = karyawan, $3 = dari tanggal, $4 = sampai tanggal (zona waktu WIB), $5 = toko
 // Kalau kedua tanggal kosong, otomatis menampilkan 7 hari terakhir
 const WHERE = `
   WHERE (t.customer ILIKE $1 OR t.id::text ILIKE $1)
@@ -38,7 +38,10 @@ const WHERE = `
         AND ($4::date IS NULL OR (t.created_at AT TIME ZONE 'Asia/Jakarta')::date <= $4::date)
       )
     )
+    AND ($5::uuid IS NULL OR t.toko_id = $5::uuid)
 `
+
+type Toko = { id: string; name: string }
 
 export default function LaporanPenjualanPage() {
   const [tableData, setTableData] = useState<any[]>([])
@@ -49,6 +52,8 @@ export default function LaporanPenjualanPage() {
   const [startDate, setStartDate] = useState('')
   const [endDate, setEndDate] = useState('')
   const [employeeId, setEmployeeId] = useState('')
+  const [tokoId, setTokoId] = useState('')
+  const [tokos, setTokos] = useState<Toko[]>([])
   const [searchInput, setSearchInput] = useState('')
   const [searchTerm, setSearchTerm] = useState('')
 
@@ -60,6 +65,13 @@ export default function LaporanPenjualanPage() {
 
   // Mencegah hasil query lama menimpa hasil query terbaru
   const requestId = useRef(0)
+
+  // Daftar toko untuk tombol filter
+  useEffect(() => {
+    runSql(`SELECT id, name FROM public."Toko" ORDER BY sort_order, name`)
+      .then(setTokos)
+      .catch(console.error)
+  }, [])
 
   // Jeda 0,4 detik setelah selesai mengetik, baru cari ke database
   useEffect(() => {
@@ -79,7 +91,8 @@ export default function LaporanPenjualanPage() {
         `%${searchTerm}%`,
         employeeId || null,
         startDate || null,
-        endDate || null
+        endDate || null,
+        tokoId || null
       ]
 
       // Ringkasan dihitung langsung di database (tidak menarik semua baris ke browser)
@@ -105,12 +118,13 @@ export default function LaporanPenjualanPage() {
           baseParams
         ),
         runSql(
-          `SELECT t.*, p.full_name AS admin_name
+          `SELECT t.*, p.full_name AS admin_name, tk.name AS toko_name
            FROM public."Transactions" t
            LEFT JOIN public."Profiles" p ON p.id = t.created_by
+           LEFT JOIN public."Toko" tk ON tk.id = t.toko_id
            ${WHERE}
            ORDER BY t.created_at DESC
-           LIMIT $5 OFFSET $6`,
+           LIMIT $6 OFFSET $7`,
           [...baseParams, limit, offset]
         )
       ])
@@ -136,16 +150,25 @@ export default function LaporanPenjualanPage() {
     } finally {
       if (myId === requestId.current) setLoading(false)
     }
-  }, [currentPage, startDate, endDate, searchTerm, employeeId])
+  }, [currentPage, startDate, endDate, searchTerm, employeeId, tokoId])
 
   useEffect(() => { fetchReport() }, [fetchReport])
 
   const totalPages = Math.ceil(totalData / limit)
   const usingDefaultRange = !startDate && !endDate
+  const tokoLabel = tokoId ? tokos.find((t) => t.id === tokoId)?.name : 'Semua toko'
 
   return (
     <div className="bg-white min-h-screen text-black font-sans pb-24">
       <div className="p-4 lg:p-10 border-b border-gray-100 bg-gray-50/30">
+        {/* Judul khusus saat dicetak */}
+        <div className="hidden print:block mb-6">
+          <h1 className="text-xl font-bold">Laporan Penjualan HnM Store</h1>
+          <p className="text-sm text-gray-600">
+            {tokoLabel} • {usingDefaultRange ? '7 hari terakhir' : `${startDate || '...'} s/d ${endDate || '...'}`}
+          </p>
+        </div>
+
         <div className="flex flex-col sm:flex-row justify-between items-stretch sm:items-center gap-3 mb-8 print:hidden">
           <button onClick={() => window.print()} className="w-full sm:w-auto bg-black text-white px-8 py-4 rounded-xl font-bold text-xs uppercase shadow-xl flex items-center justify-center gap-4 active:scale-95">
             <Printer size={18} /> Cetak Laporan
@@ -193,6 +216,23 @@ export default function LaporanPenjualanPage() {
       <div className="px-4 lg:px-10 py-8 space-y-8">
         {/* FILTER & SEARCH */}
         <div className="space-y-3 print:hidden">
+          {/* FILTER TOKO */}
+          {tokos.length > 0 && (
+            <div className="inline-flex border border-gray-300 rounded-md overflow-hidden text-sm font-medium">
+              {[{ id: '', name: 'Semua toko' }, ...tokos].map((t) => (
+                <button
+                  key={t.id || 'all'}
+                  onClick={() => { setTokoId(t.id); setCurrentPage(1) }}
+                  className={`px-4 py-2 border-r border-gray-300 last:border-r-0 transition-colors ${
+                    tokoId === t.id ? 'bg-zinc-900 text-white' : 'bg-white text-zinc-700 hover:bg-zinc-50'
+                  }`}
+                >
+                  {t.name}
+                </button>
+              ))}
+            </div>
+          )}
+
           <div className="flex flex-col xl:flex-row gap-3">
             <EmployeeFilter
               value={employeeId}
@@ -223,7 +263,7 @@ export default function LaporanPenjualanPage() {
 
         {/* TABLE DESKTOP */}
         <div className="hidden lg:block border border-gray-100 rounded-4xl overflow-hidden shadow-sm bg-white font-bold">
-          <TableCustom headers={['Waktu', 'Customer', 'Kasir', 'Metode', 'Status', 'Total', 'Aksi']} loading={loading}>
+          <TableCustom headers={['Waktu', 'Customer', 'Kasir', 'Toko', 'Metode', 'Status', 'Total', 'Aksi']} loading={loading}>
             {tableData.map((item) => (
               <tr key={item.id} className="border-b border-gray-50 hover:bg-gray-50/50 transition-all text-black text-xs">
                 <td className="p-6">
@@ -232,6 +272,7 @@ export default function LaporanPenjualanPage() {
                 </td>
                 <td className="p-6 uppercase truncate lg:max-w-37.5">{item.customer}</td>
                 <td className="p-6 uppercase">{item.admin_name || '-'}</td>
+                <td className="p-6 uppercase">{item.toko_name || '-'}</td>
                 <td className="p-6">
                   <span className="px-3 py-1.5 bg-gray-100 text-gray-600 rounded-lg uppercase">{item.payment_method || 'CASH'}</span>
                 </td>
@@ -262,6 +303,7 @@ export default function LaporanPenjualanPage() {
                   <p className="text-xs uppercase text-black mb-1">{item.customer}</p>
                   <p className="text-xs text-gray-400 uppercase leading-none">INV-{item.id.toString().slice(0, 8)}</p>
                   <p className="text-[10px] text-gray-400 uppercase leading-none mt-2">Kasir: {item.admin_name || '-'}</p>
+                  <p className="text-[10px] text-gray-400 uppercase leading-none mt-2">Toko: {item.toko_name || '-'}</p>
                 </div>
                 <span className={`px-3 py-1.5 rounded-xl text-xs uppercase ${item.status === 'RETURNED' ? 'bg-orange-50 text-orange-600' : item.payment_status === 'HUTANG' ? 'bg-red-50 text-red-600' : 'bg-green-50 text-green-600'}`}>
                   {item.status === 'RETURNED' ? 'RETUR' : item.payment_status}
