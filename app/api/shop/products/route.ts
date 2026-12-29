@@ -17,6 +17,7 @@ export async function GET(req: NextRequest) {
       tipe: clean(sp.get('tipe')),
       sort: clean(sp.get('sort')),
       q: (sp.get('q') ?? '').trim().slice(0, 60),
+      toko: clean(sp.get('toko')),
       page
     })
 

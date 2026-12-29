@@ -36,13 +36,14 @@ const SIZE_RANK = `CASE s.value WHEN 'S' THEN 1 WHEN 'M' THEN 2 WHEN 'L' THEN 3 
 // Ukuran yang ada stoknya, satu kali per ukuran (walau ada di dua toko).
 // asObject = true  -> [{ size: '40' }, ...]
 // asObject = false -> ['40', ...]
-const availableSizes = (productId: string, asObject: boolean) => `(
+// tokoSql (opsional): tambahan syarat supaya hanya stok di satu toko yang dihitung
+const availableSizes = (productId: string, asObject: boolean, tokoSql = '') => `(
   SELECT json_agg(${asObject ? `json_build_object('size', z.value)` : 'z.value'} ORDER BY z.ord, z.value)
   FROM (
     SELECT DISTINCT s.value, ${SIZE_RANK} AS ord
     FROM public."ProductSizeStock" pss
     JOIN public."Size" s ON s.id = pss."sizeId"
-    WHERE pss."productId" = ${productId} AND pss.stock > 0
+    WHERE pss."productId" = ${productId} AND pss.stock > 0 ${tokoSql}
   ) z
 )`
 
@@ -202,13 +203,17 @@ const PROMO_FIRST = `CASE WHEN p.price_promo IS NOT NULL AND p.price_promo > 0 T
 
 const CATALOG_PAGE_SIZE = 12
 
-export function getCatalog(opts: { brand: string; model: string; tipe: string; sort: string; page: number; q?: string }) {
+// toko = slug toko ('toko-1'), atau 'all' untuk semua toko.
+// Kalau toko dipilih: hanya produk yang stoknya ada di toko itu, dan ukuran yang tampil hanya ukuran di toko itu.
+export function getCatalog(opts: { brand: string; model: string; tipe: string; sort: string; page: number; q?: string; toko?: string }) {
   const { brand, model, tipe, sort, page } = opts
   const q = (opts.q ?? '').trim().slice(0, 60)
+  const toko = (opts.toko ?? 'all').trim().slice(0, 100) || 'all'
 
-  return cached(`catalog:${brand}|${model}|${tipe}|${sort}|${page}|${q.toLowerCase()}`, 20 * 1000, async () => {
+  return cached(`catalog:${brand}|${model}|${tipe}|${sort}|${page}|${q.toLowerCase()}|${toko}`, 20 * 1000, async () => {
     const params: string[] = []
     const where = ['p.draft = false']
+    let tokoSizeSql = ''
 
     // slug atau UUID lama; nilai selalu dikirim sebagai parameter
     if (brand !== 'all') {
@@ -231,6 +236,17 @@ export function getCatalog(opts: { brand: string; model: string; tipe: string; s
       const n = params.length
       where.push(`(p.name ILIKE $${n} OR b.name ILIKE $${n} OR m.name ILIKE $${n})`)
     }
+    // Per toko: harus ada stok > 0 di toko itu
+    if (toko !== 'all') {
+      params.push(toko)
+      const n = params.length
+      where.push(`EXISTS (
+        SELECT 1 FROM public."ProductSizeStock" ps
+        JOIN public."Toko" tk ON tk.id = ps.toko_id
+        WHERE ps."productId" = p.id AND ps.stock > 0 AND tk.slug = $${n}
+      )`)
+      tokoSizeSql = `AND pss.toko_id = (SELECT id FROM public."Toko" WHERE slug = $${n} LIMIT 1)`
+    }
 
     const whereSql = `WHERE ${where.join(' AND ')}`
     const offset = (page - 1) * CATALOG_PAGE_SIZE
@@ -238,7 +254,7 @@ export function getCatalog(opts: { brand: string; model: string; tipe: string; s
 
     const productSql = `
       SELECT p.id, p.name, p.slug, p.price_regular, p.price_promo, p.images, b.name AS "brandName",
-        ${availableSizes('p.id', false)} AS sizes
+        ${availableSizes('p.id', false, tokoSizeSql)} AS sizes
       FROM public."Product" p
       LEFT JOIN public."Brand" b ON p."brandId" = b.id
       LEFT JOIN public."Model" m ON p."modelId" = m.id
