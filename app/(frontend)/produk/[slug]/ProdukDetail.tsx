@@ -5,16 +5,22 @@ import { notFound } from 'next/navigation'
 import Image from 'next/image'
 import { 
   ChevronLeft, LayoutGrid, Loader2, 
-  ShieldCheck, ShoppingBag, Info, RefreshCw, Share2,
-  ChevronRight, Zap
+  ShoppingBag, Info, Share2, MapPin, Check
 } from 'lucide-react'
 import Link from 'next/link'
 import ProductDescription from '@/components/shop/ProductDescription'
 
 // --- INTERFACES ---
+interface TokoStock {
+  id: string;
+  name: string;
+  stock: number;
+}
+
 interface SizeStock {
   stock: number;
   Size: { value: string; } | null;
+  tokos?: TokoStock[];
 }
 
 interface ProductDetail {
@@ -22,7 +28,7 @@ interface ProductDetail {
   name: string;
   description: string;
   price_regular: number;
-  price_promo: number; // Tambahkan ini
+  price_promo: number;
   brand_id: string;
   slug: string;
   images: string[];
@@ -36,22 +42,32 @@ interface WAConfig {
   template_message: string;
 }
 
+interface Toko {
+  id: string;
+  name: string;
+  address: string | null;
+  whatsapp: string | null;
+}
+
 export default function ProductDetailClient({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = use(params)
   const [product, setProduct] = useState<ProductDetail | null>(null)
   const [relatedProducts, setRelatedProducts] = useState<any[]>([])
   const [waConfig, setWaConfig] = useState<WAConfig | null>(null)
+  const [tokos, setTokos] = useState<Toko[]>([])
   const [loading, setLoading] = useState(true)
   const [selectedSize, setSelectedSize] = useState<string | null>(null)
+  const [selectedToko, setSelectedToko] = useState<string | null>(null)
   const [activeImage, setActiveImage] = useState(0)
   const sliderRef = useRef<HTMLDivElement>(null)
 
   const getInitialData = useCallback(async () => {
     try {
       setLoading(true)
-      const [res, waRes] = await Promise.all([
+      const [res, waRes, tokoRes] = await Promise.all([
         fetch(`/api/shop/product/${encodeURIComponent(slug)}`),
-        fetch('/api/shop/whatsapp')
+        fetch('/api/shop/whatsapp'),
+        fetch('/api/shop/toko')
       ])
 
       if (res.ok) {
@@ -72,37 +88,75 @@ export default function ProductDetailClient({ params }: { params: Promise<{ slug
         const wa = await waRes.json()
         if (wa.data) setWaConfig(wa.data)
       }
+
+      if (tokoRes.ok) {
+        const t = await tokoRes.json()
+        if (Array.isArray(t.data)) setTokos(t.data)
+      }
     } catch (err) { console.error(err) } finally { setLoading(false) }
   }, [slug])
 
   useEffect(() => { getInitialData() }, [getInitialData])
 
+  // Stok satu ukuran di satu toko
+  const stockAt = (sizeValue: string, tokoId: string) => {
+    const row = product?.ProductSizeStock.find(s => s.Size?.value === sizeValue)
+    return row?.tokos?.find(t => t.id === tokoId)?.stock ?? 0
+  }
+
+  // Toko yang punya ukuran terpilih
+  const tokosWithSelectedSize = selectedSize
+    ? tokos.filter(t => stockAt(selectedSize, t.id) > 0)
+    : []
+
+  // Ukuran yang tersedia di satu toko (untuk panel ketersediaan)
+  const sizesAt = (tokoId: string) =>
+    (product?.ProductSizeStock || [])
+      .filter(s => (s.tokos || []).some(t => t.id === tokoId && t.stock > 0))
+      .map(s => s.Size?.value)
+      .filter(Boolean) as string[]
+
+  const handlePickSize = (value: string | null) => {
+    setSelectedSize(value)
+    if (!value) { setSelectedToko(null); return }
+    const available = tokos.filter(t => stockAt(value, t.id) > 0)
+    setSelectedToko(available.length === 1 ? available[0].id : null)
+  }
+
   const handleOrderWA = () => {
     if (!selectedSize) return alert("Pilih ukuran dulu!")
-    
-    // LOGIC PESAN WA: Cek apakah ada promo atau normal
+    if (tokos.length > 0 && !selectedToko) return alert("Pilih toko tempat kamu mau ambil barangnya!")
+
+    const toko = tokos.find(t => t.id === selectedToko) || null
+
     const isPromo = product?.price_promo && Number(product.price_promo) > 0;
     const finalPrice = isPromo 
       ? Number(product!.price_regular) - Number(product!.price_promo)
       : Number(product!.price_regular);
 
     const formattedPrice = finalPrice.toLocaleString('id-ID')
-    const cleanNumber = waConfig?.phone_number.replace(/[^0-9]/g, '') || ''
+
+    // Nomor WA: milik toko yang dipilih, kalau kosong pakai nomor umum
+    const rawNumber = toko?.whatsapp || waConfig?.phone_number || ''
+    const cleanNumber = rawNumber.replace(/[^0-9]/g, '')
+    if (!cleanNumber) return alert("Nomor WhatsApp toko belum diatur.")
+
     const msg = (waConfig?.template_message || '')
       .replace(/{produk}/g, product?.name || '')
       .replace(/{harga}/g, `Rp ${formattedPrice}`)
-      .replace(/{link}/g, typeof window !== 'undefined' ? window.location.href : '') + `\n\n*Pilihan Size:* ${selectedSize}`
+      .replace(/{link}/g, typeof window !== 'undefined' ? window.location.href : '')
+      + `\n\n*Pilihan Size:* ${selectedSize}`
+      + (toko ? `\n*Ambil di:* ${toko.name}` : '')
       
     window.open(`https://wa.me/${cleanNumber}?text=${encodeURIComponent(msg)}`, '_blank')
   }
 
-  // ... (handleShare, handleScroll, scrollToIndex tetap sama)
   const handleShare = async () => {
     if (navigator.share) {
       try {
         await navigator.share({
           title: product?.name,
-          text: `Cek sepatu ${product?.name} ini di HnM Store!`,
+          text: `Cek ${product?.name} ini di HnM Store!`,
           url: window.location.href,
         })
       } catch (err) { console.log('Share dibatalkan') }
@@ -197,7 +251,6 @@ export default function ProductDetailClient({ params }: { params: Promise<{ slug
               </div>
               <h1 className="text-4xl md:text-5xl uppercase tracking-tighter leading-tight mb-4">{product.name}</h1>
               
-              {/* UPDATE HARGA PROMO */}
               {product.price_promo && Number(product.price_promo) > 0 ? (
                 <div className="flex flex-col">
                   <p className="text-3xl md:text-4xl tracking-tight text-red-600">
@@ -212,18 +265,72 @@ export default function ProductDetailClient({ params }: { params: Promise<{ slug
               )}
             </div>
 
-
             {/* SIZE SELECTION */}
-            <div className="mb-12">
+            <div className="mb-8">
               <p className="text-xs uppercase tracking-widest mb-6 text-zinc-400">Pilih Ukuran Tersedia</p>
               <div className="flex flex-wrap gap-3">
                 {product.ProductSizeStock?.map((s, i) => (
-                  <button key={i} disabled={s.stock <= 0} onClick={() => setSelectedSize(s.Size?.value || null)} className={`min-w-16 h-16 px-4 rounded-xl border font-bold text-sm uppercase transition-all flex items-center justify-center ${selectedSize === s.Size?.value ? 'bg-black border-black text-white shadow-xl -translate-y-1' : s.stock > 0 ? 'bg-white border-gray-100 hover:border-black text-black' : 'bg-gray-50 text-gray-200 cursor-not-allowed line-through opacity-40'}`}>
+                  <button key={i} disabled={s.stock <= 0} onClick={() => handlePickSize(s.Size?.value || null)} className={`min-w-16 h-16 px-4 rounded-xl border font-bold text-sm uppercase transition-all flex items-center justify-center ${selectedSize === s.Size?.value ? 'bg-black border-black text-white shadow-xl -translate-y-1' : s.stock > 0 ? 'bg-white border-gray-100 hover:border-black text-black' : 'bg-gray-50 text-gray-200 cursor-not-allowed line-through opacity-40'}`}>
                     {s.Size?.value}
                   </button>
                 ))}
               </div>
             </div>
+
+            {/* PILIH TOKO (muncul setelah ukuran dipilih) */}
+            {selectedSize && tokosWithSelectedSize.length > 0 && (
+              <div className="mb-8">
+                <p className="text-xs uppercase tracking-widest mb-4 text-zinc-400">Ambil di toko</p>
+                <div className="flex flex-col gap-3">
+                  {tokosWithSelectedSize.map(t => {
+                    const left = stockAt(selectedSize, t.id)
+                    const active = selectedToko === t.id
+                    return (
+                      <button
+                        key={t.id}
+                        onClick={() => setSelectedToko(t.id)}
+                        className={`text-left p-4 rounded-xl border transition-all flex items-start gap-3 ${active ? 'border-black bg-gray-50' : 'border-gray-100 hover:border-black'}`}
+                      >
+                        <span className={`mt-0.5 w-5 h-5 rounded-full border flex items-center justify-center shrink-0 ${active ? 'bg-black border-black text-white' : 'border-gray-300'}`}>
+                          {active && <Check size={12} />}
+                        </span>
+                        <span className="flex-1">
+                          <span className="block text-sm uppercase">
+                            {t.name}
+                            {left <= 3 && <span className="ml-2 text-[10px] text-red-600 normal-case">sisa {left}</span>}
+                          </span>
+                          {t.address && <span className="block text-xs text-gray-500 font-medium mt-1">{t.address}</span>}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* KETERSEDIAAN PER TOKO */}
+            {tokos.length > 0 && (
+              <div className="mb-10 p-5 rounded-xl bg-gray-50 border border-gray-100">
+                <div className="flex items-center gap-2 mb-4">
+                  <MapPin size={16} className="text-gray-400" />
+                  <h3 className="text-xs uppercase tracking-widest text-gray-400">Ketersediaan di toko</h3>
+                </div>
+                <div className="space-y-4">
+                  {tokos.map(t => {
+                    const sizes = sizesAt(t.id)
+                    return (
+                      <div key={t.id}>
+                        <p className="text-sm uppercase">{t.name}</p>
+                        {t.address && <p className="text-xs text-gray-500 font-medium">{t.address}</p>}
+                        <p className={`text-xs mt-1 font-medium ${sizes.length ? 'text-black' : 'text-gray-400'}`}>
+                          {sizes.length ? `Ukuran: ${sizes.join(', ')}` : 'Stok habis'}
+                        </p>
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
 
             <div className="border-t border-gray-100 pt-10 mb-10">
               <div className="flex items-center gap-2 mb-4">
@@ -232,7 +339,6 @@ export default function ProductDetailClient({ params }: { params: Promise<{ slug
               </div>
               <ProductDescription text={product.description} />
             </div>
-
 
             <button onClick={handleOrderWA} className="hidden md:flex w-full py-6 bg-black text-white rounded-xl font-bold text-xs uppercase tracking-[0.2em] items-center justify-center gap-4 hover:bg-zinc-800 transition-all shadow-xl active:scale-95 group">
               <ShoppingBag size={20} className="group-hover:rotate-12 transition-transform" />
@@ -254,7 +360,6 @@ export default function ProductDetailClient({ params }: { params: Promise<{ slug
                   <div className="mt-4 md:mt-6 space-y-2">
                     <h3 className="text-xs md:text-sm uppercase truncate">{rp.name}</h3>
                     
-                    {/* HARGA RELATED */}
                     {rp.price_promo && Number(rp.price_promo) > 0 ? (
                       <div className="flex flex-col">
                         <p className="text-sm md:text-lg text-red-600">Rp {(Number(rp.price_regular) - Number(rp.price_promo)).toLocaleString('id-ID')}</p>
