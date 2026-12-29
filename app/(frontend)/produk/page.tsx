@@ -10,6 +10,7 @@ import Pagination from '@/components/shop/Pagination'
 import { isProductType, typeLabel } from '@/lib/product-types'
 
 const ITEMS_PER_PAGE = 12
+const TOKO_STORAGE_KEY = 'hnm_toko'
 
 // Urutan SQL-nya sekarang ada di server (lib/shop-server.ts); di sini cukup nilai dan label
 const SORT_OPTIONS = [
@@ -20,12 +21,18 @@ const SORT_OPTIONS = [
   { value: 'price-high', label: 'Harga Termahal' },
 ]
 
+interface TokoOption {
+  id: string
+  name: string
+  slug: string
+}
+
 function ShopContent() {
   const searchParams = useSearchParams()
   const router = useRouter()
   const pathname = usePathname()
 
-  // URL adalah satu-satunya sumber filter: /produk?brand=asics&model=running&sort=price-low&page=2&q=nike
+  // URL adalah satu-satunya sumber filter: /produk?toko=toko-1&brand=asics&model=running&sort=price-low&page=2&q=nike
   const brand = searchParams.get('brand') || 'all'
   const model = searchParams.get('model') || 'all'
   const tipeParam = searchParams.get('tipe')
@@ -33,12 +40,15 @@ function ShopContent() {
   const sort = SORT_OPTIONS.find((o) => o.value === searchParams.get('sort')) ?? SORT_OPTIONS[0]
   const currentPage = Math.max(1, Math.floor(Number(searchParams.get('page')) || 1))
   const q = (searchParams.get('q') || '').trim().slice(0, 60)
+  const toko = (searchParams.get('toko') || 'all').trim().slice(0, 100) || 'all'
 
   const [products, setProducts] = useState<ShopProduct[]>([])
   const [totalItems, setTotalItems] = useState(0)
   const [brands, setBrands] = useState<FilterOption[]>([])
   const [models, setModels] = useState<FilterOption[]>([])
+  const [tokos, setTokos] = useState<TokoOption[]>([])
   const [loading, setLoading] = useState(true)
+  const [ready, setReady] = useState(false)
   const [showMobileFilter, setShowMobileFilter] = useState(false)
 
   // Ubah query string; nilai null / 'all' / '' menghapus parameternya
@@ -56,6 +66,34 @@ function ShopContent() {
     },
     [searchParams, pathname, router]
   )
+
+  // Daftar toko untuk pilihan toko
+  useEffect(() => {
+    fetch('/api/shop/toko')
+      .then((r) => r.json())
+      .then((res) => { if (Array.isArray(res.data)) setTokos(res.data) })
+      .catch(console.error)
+  }, [])
+
+  // Toko yang dipilih diingat di browser. Kalau URL belum punya ?toko=, pakai pilihan terakhir.
+  const tokoParam = searchParams.get('toko')
+  useEffect(() => {
+    if (ready) return
+    if (tokoParam) {
+      try { localStorage.setItem(TOKO_STORAGE_KEY, tokoParam) } catch {}
+      setReady(true)
+      return
+    }
+    let saved: string | null = null
+    try { saved = localStorage.getItem(TOKO_STORAGE_KEY) } catch {}
+    if (saved && saved !== 'all') updateParams({ toko: saved }, true) // ready diset setelah URL berubah
+    else setReady(true)
+  }, [ready, tokoParam, updateParams])
+
+  const pickToko = (slug: string) => {
+    try { localStorage.setItem(TOKO_STORAGE_KEY, slug) } catch {}
+    updateParams({ toko: slug, page: null })
+  }
 
   // Daftar brand & kategori mengikuti jenis produk yang dipilih; yang belum punya produk disembunyikan
   useEffect(() => {
@@ -78,6 +116,7 @@ function ShopContent() {
   }, [brands, brand, updateParams])
 
   useEffect(() => {
+    if (!ready) return
     let cancelled = false
 
     async function load() {
@@ -87,6 +126,7 @@ function ShopContent() {
           brand,
           model,
           tipe,
+          toko,
           sort: sort.value,
           page: String(currentPage),
           ...(q ? { q } : {}),
@@ -109,9 +149,10 @@ function ShopContent() {
 
     load()
     return () => { cancelled = true }
-  }, [brand, model, tipe, sort.value, currentPage, q])
+  }, [ready, brand, model, tipe, toko, sort.value, currentPage, q])
 
   const totalPages = Math.ceil(totalItems / ITEMS_PER_PAGE)
+  const tokoAktif = tokos.find((t) => t.slug === toko)
 
   return (
     <div className="min-h-screen bg-white font-sans text-black pt-20">
@@ -149,10 +190,29 @@ function ShopContent() {
 
         {/* 3. GRID (min-w-0 supaya konten lebar tidak mendesak sidebar) */}
         <main className="flex-1 w-full min-w-0">
+          {/* PILIHAN TOKO */}
+          <div className="mb-8">
+            <p className="text-[10px] font-bold uppercase text-zinc-400 tracking-[0.2em] mb-3">Toko</p>
+            <div className="flex flex-wrap gap-2">
+              {[{ id: 'all', name: 'Semua toko', slug: 'all' }, ...tokos].map((t) => (
+                <button
+                  key={t.id}
+                  onClick={() => pickToko(t.slug)}
+                  className={`px-5 py-3 rounded-xl border-2 text-[10px] font-bold uppercase tracking-widest transition-all ${
+                    toko === t.slug ? 'bg-black border-black text-white' : 'border-zinc-100 hover:border-black'
+                  }`}
+                >
+                  {t.name}
+                </button>
+              ))}
+            </div>
+          </div>
+
           <div className="flex flex-col sm:flex-row items-center justify-between gap-4 mb-12 border-b-2 border-zinc-50 pb-6">
             <div className="flex flex-wrap items-center gap-3">
               <p className="text-[11px] font-bold uppercase tracking-widest text-zinc-400">
                 Menampilkan <span className="text-black">{products.length} dari {totalItems}</span> Koleksi
+                {tokoAktif && <> di <span className="text-black">{tokoAktif.name}</span></>}
               </p>
               {q && (
                 <button
@@ -187,7 +247,11 @@ function ShopContent() {
             </div>
           ) : products.length === 0 ? (
             <p className="py-40 text-center text-[11px] font-bold uppercase tracking-widest text-zinc-400">
-              {q ? `Tidak ada produk untuk "${q}"` : 'Belum ada produk untuk filter ini'}
+              {q
+                ? `Tidak ada produk untuk "${q}"`
+                : tokoAktif
+                  ? `Belum ada produk di ${tokoAktif.name}`
+                  : 'Belum ada produk untuk filter ini'}
             </p>
           ) : (
             <>
