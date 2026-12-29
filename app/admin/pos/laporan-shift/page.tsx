@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import {
   Printer, Calendar, Banknote, ShoppingBag, Loader2,
-  AlertCircle, User, RefreshCw, AlertTriangle, Users
+  AlertCircle, User, RefreshCw, AlertTriangle, Users, Store
 } from 'lucide-react'
 import EmployeeFilter from '../components/EmployeeFilter'
 import DateRangeFilter from '../components/DateRangeFilter'
@@ -13,6 +13,11 @@ export const dynamic = 'force-dynamic'
 
 const OWNER_ROLES = ['OWNER', 'SUPERADMIN', 'SUPER_ADMIN']
 const RETURN_LIMIT = 10
+
+interface TokoOption {
+  id: string
+  name: string
+}
 
 // Helper: lempar error kalau gagal (tidak diam-diam diabaikan)
 async function runSql(sql: string, params: any[] = []) {
@@ -38,17 +43,20 @@ const fmtDate = (d: string) =>
 
 const rp = (n: any) => `Rp ${Number(n || 0).toLocaleString('id-ID')}`
 
-// Potongan WHERE tanggal (WIB) + karyawan yang dipakai semua query
-// $1 = id karyawan (uuid / null), $2 = dari (date / null), $3 = sampai (date / null)
+// Potongan WHERE tanggal (WIB) + karyawan + toko yang dipakai semua query
+// $1 = id karyawan (uuid / null), $2 = dari (date / null), $3 = sampai (date / null), $4 = id toko (uuid / null)
 const WHERE_SHIFT = `
   ($1::uuid IS NULL OR t.created_by = $1::uuid)
   AND ($2::date IS NULL OR (t.created_at AT TIME ZONE 'Asia/Jakarta')::date >= $2::date)
   AND ($3::date IS NULL OR (t.created_at AT TIME ZONE 'Asia/Jakarta')::date <= $3::date)
+  AND ($4::uuid IS NULL OR t.toko_id = $4::uuid)
 `
 
 export default function LaporanShiftPage() {
   const [me, setMe] = useState<{ id: string; role: string } | null>(null)
   const [filterEmp, setFilterEmp] = useState('')
+  const [filterToko, setFilterToko] = useState('')
+  const [tokos, setTokos] = useState<TokoOption[]>([])
   const [from, setFrom] = useState(todayWIB())
   const [to, setTo] = useState(todayWIB())
 
@@ -64,6 +72,7 @@ export default function LaporanShiftPage() {
   const isOwner = !!me && OWNER_ROLES.includes(me.role)
   // KARYAWAN selalu terkunci ke dirinya sendiri
   const effectiveEmp: string | null = me ? (isOwner ? (filterEmp || null) : me.id) : null
+  const effectiveToko: string | null = filterToko || null
 
   // Identitas dari token (bukan localStorage)
   useEffect(() => {
@@ -76,12 +85,20 @@ export default function LaporanShiftPage() {
       .catch((e) => { setError(e.message); setLoading(false) })
   }, [])
 
+  // Daftar toko untuk pilihan toko
+  useEffect(() => {
+    fetch('/api/shop/toko')
+      .then((r) => r.json())
+      .then((j) => { if (Array.isArray(j.data)) setTokos(j.data) })
+      .catch(() => {})
+  }, [])
+
   const fetchSummary = useCallback(async () => {
     if (!me) return
     try {
       setLoading(true)
       setError('')
-      const params = [effectiveEmp, from || null, to || null]
+      const params = [effectiveEmp, from || null, to || null, effectiveToko]
 
       const sumSql = `
         SELECT
@@ -132,7 +149,7 @@ export default function LaporanShiftPage() {
     } finally {
       setLoading(false)
     }
-  }, [me, effectiveEmp, from, to, isOwner])
+  }, [me, effectiveEmp, effectiveToko, from, to, isOwner])
 
   const fetchReturns = useCallback(async () => {
     if (!me) return
@@ -149,7 +166,7 @@ export default function LaporanShiftPage() {
         ORDER BY t.created_at DESC
         LIMIT ${RETURN_LIMIT} OFFSET ${offset}
         `,
-        [effectiveEmp, from || null, to || null]
+        [effectiveEmp, from || null, to || null, effectiveToko]
       )
       setReturns(rows)
       setRetTotal(Number(rows[0]?.full_count || 0))
@@ -157,13 +174,13 @@ export default function LaporanShiftPage() {
       console.error(err)
       setError(err.message || 'Gagal memuat retur')
     }
-  }, [me, effectiveEmp, from, to, retPage])
+  }, [me, effectiveEmp, effectiveToko, from, to, retPage])
 
   useEffect(() => { fetchSummary() }, [fetchSummary])
   useEffect(() => { fetchReturns() }, [fetchReturns])
 
   // Ganti filter -> kembali ke halaman 1
-  useEffect(() => { setRetPage(1) }, [effectiveEmp, from, to])
+  useEffect(() => { setRetPage(1) }, [effectiveEmp, effectiveToko, from, to])
 
   const handlePrintReport = () => {
     const content = document.getElementById('report-content-to-print')?.innerHTML
@@ -195,6 +212,7 @@ export default function LaporanShiftPage() {
       ? fmtDate(from)
       : `${from ? fmtDate(from) : '...'} - ${to ? fmtDate(to) : '...'}`
   const kasirLabel = summary?.adminName || (isOwner && !effectiveEmp ? 'Semua Karyawan' : '-')
+  const tokoLabel = tokos.find((t) => t.id === filterToko)?.name || 'Semua Toko'
 
   if (!me && !error) return (
     <div className="h-screen flex flex-col items-center justify-center bg-white">
@@ -208,21 +226,35 @@ export default function LaporanShiftPage() {
       <div className="w-full px-4 lg:px-10 py-8 lg:py-10 space-y-8 lg:space-y-10">
 
         {/* FILTER (tidak ikut dicetak) */}
-        <div className="flex flex-col lg:flex-row lg:items-center gap-3">
-          {isOwner && (
-            <EmployeeFilter value={filterEmp} onChange={(id: any) => setFilterEmp(id || '')} />
-          )}
-          <DateRangeFilter
-            from={from}
-            to={to}
-            onChange={(f: any, t: any) => { setFrom(f || ''); setTo(t || '') }}
-          />
-          <button
-            onClick={() => { fetchSummary(); fetchReturns() }}
-            className="flex gap-2 bg-black text-white px-5 items-center justify-center py-3 rounded-2xl text-[10px] font-bold uppercase tracking-widest active:scale-95 transition-all shadow-xl"
-          >
-            <RefreshCw size={14} className={loading ? 'animate-spin' : ''} /> Update Data
-          </button>
+        <div className="space-y-3">
+          <div className="inline-flex rounded-lg border border-gray-200 overflow-hidden text-sm">
+            {[{ id: '', name: 'Semua toko' }, ...tokos].map((t) => (
+              <button
+                key={t.id || 'all'}
+                onClick={() => setFilterToko(t.id)}
+                className={`px-4 py-2 transition-colors ${filterToko === t.id ? 'bg-gray-900 text-white' : 'bg-white text-gray-600 hover:bg-gray-50'}`}
+              >
+                {t.name}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-col lg:flex-row lg:items-center gap-3">
+            {isOwner && (
+              <EmployeeFilter value={filterEmp} onChange={(id: any) => setFilterEmp(id || '')} />
+            )}
+            <DateRangeFilter
+              from={from}
+              to={to}
+              onChange={(f: any, t: any) => { setFrom(f || ''); setTo(t || '') }}
+            />
+            <button
+              onClick={() => { fetchSummary(); fetchReturns() }}
+              className="flex gap-2 bg-black text-white px-5 items-center justify-center py-3 rounded-2xl text-[10px] font-bold uppercase tracking-widest active:scale-95 transition-all shadow-xl"
+            >
+              <RefreshCw size={14} className={loading ? 'animate-spin' : ''} /> Update Data
+            </button>
+          </div>
         </div>
 
         {error && (
@@ -240,6 +272,10 @@ export default function LaporanShiftPage() {
             </div>
 
             <div className="bg-gray-50 px-6 py-5 rounded-2xl border border-gray-100 flex flex-col gap-2 w-full lg:w-auto min-w-70">
+              <div className="flex items-center justify-center lg:justify-start gap-3 text-black border-b border-gray-200 pb-2">
+                <Store size={16} className="text-gray-400" />
+                <span className="text-xs font-bold uppercase tracking-wide">{tokoLabel}</span>
+              </div>
               <div className="flex items-center justify-center lg:justify-start gap-3 text-black border-b border-gray-200 pb-2">
                 <User size={16} className="text-gray-400" />
                 <span className="text-xs font-bold uppercase tracking-wide">{kasirLabel}</span>
