@@ -3,8 +3,15 @@
 import { useEffect, useState, useRef, Suspense } from 'react'
 import Image from 'next/image'
 import Link from 'next/link'
-import { ArrowRight, LayoutGrid, Loader2, Quote, ShieldCheck, ChevronLeft, ChevronRight, Truck, Zap, Info } from 'lucide-react'
+import { ArrowRight, LayoutGrid, Loader2, Quote, ShieldCheck, ChevronLeft, ChevronRight, Truck, Zap, Info, MapPin, MessageCircle } from 'lucide-react'
 import ProductCard from '@/components/shop/ProductCard'
+
+interface Toko {
+  id: string
+  name: string
+  address: string | null
+  whatsapp: string | null
+}
 
 function CategoryTile({ href, image, title, subtitle, alignRight = false }: {
   href: string; image: string; title: string; subtitle: string; alignRight?: boolean
@@ -31,6 +38,7 @@ function CategoryTile({ href, image, title, subtitle, alignRight = false }: {
 
 function HomeContent() {
   const [dataByBrand, setDataByBrand] = useState<any[]>([])
+  const [tokos, setTokos] = useState<Toko[]>([])
   const [loading, setLoading] = useState(true)
   const sliderRef = useRef<HTMLDivElement>(null)
 
@@ -65,6 +73,17 @@ function HomeContent() {
     }
     fetchHomeData()
   }, [])
+
+  // Data toko (nama, alamat, WhatsApp)
+  useEffect(() => {
+    fetch('/api/shop/toko')
+      .then(r => r.json())
+      .then(j => { if (Array.isArray(j.data)) setTokos(j.data) })
+      .catch(() => {})
+  }, [])
+
+  // Hanya toko yang alamatnya sudah diisi
+  const tokosTampil = tokos.filter(t => t.address && t.address.trim() !== '')
 
   return (
     <div className="bg-white text-black font-sans overflow-x-hidden">
@@ -286,6 +305,58 @@ function HomeContent() {
           ))
         )}
       </div>
+
+      {/* 5. TOKO KAMI (hanya toko yang alamatnya sudah diisi) */}
+      {tokosTampil.length > 0 && (
+        <section className="bg-zinc-50 border-t border-zinc-100 py-20 md:py-28">
+          <div className="max-w-7xl mx-auto px-4 md:px-6">
+            <div className="border-b-4 border-black pb-8 mb-12">
+              <p className="text-[10px] font-bold uppercase text-zinc-400 tracking-[0.3em] mb-3">Datang langsung</p>
+              <h2 className="text-4xl md:text-6xl font-bold uppercase tracking-tighter leading-none text-black">
+                Toko <span className="text-zinc-300">Kami.</span>
+              </h2>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              {tokosTampil.map(t => {
+                const waNumber = (t.whatsapp || '').replace(/[^0-9]/g, '')
+                const mapsUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`HnM Store ${t.address}`)}`
+                return (
+                  <div key={t.id} className="bg-white rounded-2xl border-2 border-zinc-100 p-8 flex flex-col gap-6">
+                    <div className="space-y-3">
+                      <h3 className="text-2xl font-bold uppercase tracking-tight">{t.name}</h3>
+                      <p className="flex items-start gap-2 text-sm text-zinc-600 leading-relaxed">
+                        <MapPin size={16} className="mt-0.5 shrink-0 text-zinc-400" />
+                        <span>{t.address}</span>
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-3">
+                      <a
+                        href={mapsUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-2 bg-black text-white px-6 py-3 rounded-full text-[10px] font-bold uppercase tracking-widest hover:bg-zinc-800 transition-all"
+                      >
+                        <MapPin size={14} /> Lihat di peta
+                      </a>
+                      {waNumber && (
+                        <a
+                          href={`https://wa.me/${waNumber}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-2 border-2 border-zinc-200 px-6 py-3 rounded-full text-[10px] font-bold uppercase tracking-widest hover:border-black transition-all"
+                        >
+                          <MessageCircle size={14} /> WhatsApp
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+        </section>
+      )}
 
       <style jsx global>{`
         .no-scrollbar::-webkit-scrollbar { display: none; }
