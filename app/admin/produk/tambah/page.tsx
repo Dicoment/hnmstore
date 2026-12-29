@@ -14,12 +14,14 @@ import { DEFAULT_PRODUCT_TYPE, sortSizes } from '@/lib/product-types'
 interface Brand { id: string; name: string }
 interface Model { id: string; name: string }
 interface Size { id: string; value: string }
+interface Toko { id: string; name: string }
 interface ProductSizeStock { sizeId: string; stock: number | '' }
 
 export default function TambahProdukPage() {
   const [brands, setBrands] = useState<Brand[]>([])
   const [models, setModels] = useState<Model[]>([])
   const [sizes, setSizes] = useState<Size[]>([])
+  const [tokos, setTokos] = useState<Toko[]>([])
   const [existingImages, setExistingImages] = useState<any[]>([]) 
 
   const [name, setName] = useState('') 
@@ -31,7 +33,9 @@ export default function TambahProdukPage() {
   const [pricePromo, setPricePromo] = useState<number | ''>('')
   
   const [imageUrls, setImageUrls] = useState<string[]>([])
-  const [sizeStocks, setSizeStocks] = useState<ProductSizeStock[]>([])
+  // Stok awal dipisah per toko: { [tokoId]: [{ sizeId, stock }] }
+  const [stocksByToko, setStocksByToko] = useState<Record<string, ProductSizeStock[]>>({})
+  const [activeToko, setActiveToko] = useState('')
   const [loading, setLoading] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [isDragging, setIsDragging] = useState(false)
@@ -39,17 +43,34 @@ export default function TambahProdukPage() {
 
   const fetchInitialData = useCallback(async () => {
     try {
-      const [bRes, mRes, sRes, imgRes] = await Promise.all([
+      const [bRes, mRes, sRes, tRes, imgRes] = await Promise.all([
         fetch('/api/vps-db', { method: 'POST', body: JSON.stringify({ sql: `SELECT * FROM public."Brand" ORDER BY name ASC` }) }).then(r => r.json()),
         fetch('/api/vps-db', { method: 'POST', body: JSON.stringify({ sql: `SELECT * FROM public."Model" ORDER BY name ASC` }) }).then(r => r.json()),
         fetch('/api/vps-db', { method: 'POST', body: JSON.stringify({ sql: `SELECT * FROM public."Size" ORDER BY value ASC` }) }).then(r => r.json()),
+        fetch('/api/shop/toko').then(r => r.json()),
         fetch('/api/media').then(r => r.json())
       ])
       setBrands(bRes.data || []); setModels(mRes.data || []); setSizes(sRes.data || []); setExistingImages(imgRes.data || []);
+      const list: Toko[] = Array.isArray(tRes.data) ? tRes.data : []
+      setTokos(list)
+      setActiveToko(prev => prev || list[0]?.id || '')
     } catch (err) { console.error(err) }
   }, [])
 
   useEffect(() => { fetchInitialData() }, [fetchInitialData])
+
+  // --- Helper stok per toko ---
+  const rowsOf = (tokoId: string) => stocksByToko[tokoId] || []
+  const addRow = (tokoId: string) =>
+    setStocksByToko(prev => ({ ...prev, [tokoId]: [...(prev[tokoId] || []), { sizeId: '', stock: '' }] }))
+  const updateRow = (tokoId: string, idx: number, patch: Partial<ProductSizeStock>) =>
+    setStocksByToko(prev => ({
+      ...prev,
+      [tokoId]: (prev[tokoId] || []).map((r, i) => (i === idx ? { ...r, ...patch } : r))
+    }))
+  const removeRow = (tokoId: string, idx: number) =>
+    setStocksByToko(prev => ({ ...prev, [tokoId]: (prev[tokoId] || []).filter((_, i) => i !== idx) }))
+  const filledCount = (tokoId: string) => rowsOf(tokoId).filter(r => r.sizeId && r.stock !== '').length
 
   const handleUpload = async (files: File[]) => {
     setUploading(true);
@@ -85,22 +106,44 @@ export default function TambahProdukPage() {
 
   async function handleSubmit(draft = false) {
     if (!name || !brandId || !modelId || !priceRegular) return alert('Lengkapi data!');
+
+    // Kumpulkan stok semua toko; tolak ukuran ganda di toko yang sama
+    const sizeIds: string[] = []
+    const stockQty: number[] = []
+    const tokoIds: string[] = []
+    for (const t of tokos) {
+      const valid = rowsOf(t.id).filter(r => r.sizeId && r.stock !== '')
+      const seen = new Set<string>()
+      for (const r of valid) {
+        if (seen.has(r.sizeId)) {
+          const v = sizes.find(s => s.id === r.sizeId)?.value
+          return alert(`Ukuran ${v ?? ''} diisi dua kali di ${t.name}. Gabungkan jadi satu baris.`)
+        }
+        seen.add(r.sizeId)
+        if (Number(r.stock) < 0) return alert(`Stok di ${t.name} tidak boleh minus.`)
+        sizeIds.push(r.sizeId)
+        stockQty.push(Number(r.stock))
+        tokoIds.push(t.id)
+      }
+    }
+
     setLoading(true);
     try {
       const finalSlug = await generateWPSlug(name);
-      const validSizeStocks = sizeStocks.filter(s => s.sizeId && s.stock !== '');
       const combinedQuery = `
         WITH new_product AS (
           INSERT INTO public."Product" (name, slug, description, "brandId", "modelId", price, price_regular, price_promo, images, draft, type, "createdAt")
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $13, NOW()) RETURNING id
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW()) RETURNING id
         )
-        INSERT INTO public."ProductSizeStock" ("productId", "sizeId", stock)
-        SELECT (SELECT id FROM new_product), unnest($11::uuid[]), unnest($12::int[]);
+        INSERT INTO public."ProductSizeStock" ("productId", "sizeId", stock, toko_id)
+        SELECT (SELECT id FROM new_product), x.size_id, x.qty, x.toko_id
+        FROM unnest($12::uuid[], $13::int[], $14::uuid[]) AS x(size_id, qty, toko_id);
       `;
       const params = [
         name, finalSlug, description, brandId, modelId, 
         Number(priceRegular), Number(priceRegular), pricePromo ? Number(pricePromo) : null, 
-        imageUrls, draft, validSizeStocks.map(s => s.sizeId), validSizeStocks.map(s => Number(s.stock)), productType
+        imageUrls, draft, productType,
+        sizeIds, stockQty, tokoIds
       ];
       const res = await fetch('/api/vps-db', { method: 'POST', body: JSON.stringify({ sql: combinedQuery, params }) });
       const result = await res.json();
@@ -109,6 +152,8 @@ export default function TambahProdukPage() {
       window.location.href = '/admin/produk';
     } catch (err: any) { alert('Gagal: ' + err.message); } finally { setLoading(false); }
   }
+
+  const activeRows = rowsOf(activeToko)
 
   return (
     <div className="min-h-screen bg-white text-black font-sans w-full pb-32">
@@ -212,25 +257,47 @@ export default function TambahProdukPage() {
             </div>
           </div>
 
-          {/* STOCK SECTION */}
+          {/* STOCK SECTION (per toko) */}
           <div className="bg-white p-6 lg:p-8 rounded-2xl border border-gray-100 shadow-sm space-y-6 font-bold text-black">
             <div className="flex justify-between items-center border-b border-gray-50 pb-4 text-black">
               <h3 className="uppercase tracking-widest text-xs text-black font-bold">Inventory Stock</h3>
-              <button onClick={() => setSizeStocks([...sizeStocks, { sizeId: '', stock: '' }])} className="bg-black t p-2 rounded-xl shadow-lg active:scale-90 transition-all text-white font-bold"><Plus size={18} /></button>
+              <button onClick={() => activeToko && addRow(activeToko)} disabled={!activeToko} className="bg-black p-2 rounded-xl shadow-lg active:scale-90 transition-all text-white font-bold disabled:opacity-30"><Plus size={18} /></button>
             </div>
+
+            {/* TAB TOKO */}
+            <div className="flex gap-2">
+              {tokos.map(t => (
+                <button
+                  key={t.id}
+                  onClick={() => setActiveToko(t.id)}
+                  className={`flex-1 px-3 py-3 rounded-xl border text-[11px] font-bold uppercase tracking-widest transition-all ${activeToko === t.id ? 'bg-black border-black text-white' : 'bg-white border-gray-200 text-gray-500 hover:border-black'}`}
+                >
+                  {t.name}
+                  {filledCount(t.id) > 0 && (
+                    <span className={`ml-2 px-1.5 py-0.5 rounded text-[10px] ${activeToko === t.id ? 'bg-white text-black' : 'bg-gray-100 text-gray-600'}`}>
+                      {filledCount(t.id)}
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
+
             <div className="space-y-3">
-              {sizeStocks.map((ss, idx) => (
+              {activeRows.map((ss, idx) => (
                 <div key={idx} className="flex items-center gap-2 p-2 bg-gray-50 rounded-xl border border-gray-100 hover:border-black transition-all text-black">
-                  <select value={ss.sizeId} onChange={e => { const n = [...sizeStocks]; n[idx].sizeId = e.target.value; setSizeStocks(n); }} className="flex-1 bg-white border-none rounded-lg px-3 py-3 uppercase outline-none text-[12px] font-bold text-black cursor-pointer">
+                  <select value={ss.sizeId} onChange={e => updateRow(activeToko, idx, { sizeId: e.target.value })} className="flex-1 bg-white border-none rounded-lg px-3 py-3 uppercase outline-none text-[12px] font-bold text-black cursor-pointer">
                     <option value="">SIZE</option>
                     {sortSizes(sizes, productType).map(s => <option key={s.id} value={s.id}>{s.value}</option>)}
                   </select>
-                  <input type="number" placeholder="QTY" value={ss.stock} onChange={e => { const n = [...sizeStocks]; n[idx].stock = e.target.value === '' ? '' : Number(e.target.value); setSizeStocks(n); }} className="w-20 bg-white border-none rounded-lg px-3 py-3 text-center outline-none text-[12px] font-bold text-black" />
-                  <button onClick={() => setSizeStocks(sizeStocks.filter((_, i) => i !== idx))} className="text-gray-300 hover:text-red-500 transition-colors px-2"><X size={18}/></button>
+                  <input type="number" placeholder="QTY" value={ss.stock} onChange={e => updateRow(activeToko, idx, { stock: e.target.value === '' ? '' : Number(e.target.value) })} className="w-20 bg-white border-none rounded-lg px-3 py-3 text-center outline-none text-[12px] font-bold text-black" />
+                  <button onClick={() => removeRow(activeToko, idx)} className="text-gray-300 hover:text-red-500 transition-colors px-2"><X size={18}/></button>
                 </div>
               ))}
-              {sizeStocks.length === 0 && <p className="text-[10px] text-gray-300 text-center py-4 font-bold uppercase tracking-widest">No stock added</p>}
+              {activeRows.length === 0 && <p className="text-[10px] text-gray-300 text-center py-4 font-bold uppercase tracking-widest">Belum ada stok di toko ini</p>}
             </div>
+            <p className="text-[10px] text-gray-400 font-medium leading-relaxed">
+              Isi stok awal untuk tiap toko lewat tab di atas. Toko yang dibiarkan kosong tidak akan menampilkan produk ini.
+            </p>
           </div>
         </div>
       </div>
