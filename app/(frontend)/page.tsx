@@ -10,6 +10,17 @@ interface Toko {
   slug: string
   address: string | null
   whatsapp: string | null
+  maps_url: string | null
+}
+
+// Titik lokasi dari admin (link Google Maps atau koordinat); kalau kosong, cari lewat alamat
+function mapsHref(t: Toko) {
+  const v = (t.maps_url || '').trim()
+  if (/^https?:\/\//i.test(v)) return v
+  if (/^-?\d+(\.\d+)?\s*,\s*-?\d+(\.\d+)?$/.test(v)) {
+    return `https://www.google.com/maps?q=${encodeURIComponent(v.replace(/\s+/g, ''))}`
+  }
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`HnM Store ${t.address}`)}`
 }
 
 export default function HomePage() {
@@ -50,7 +61,6 @@ export default function HomePage() {
             {tokos.map(t => {
               const buka = !!(t.address && t.address.trim())
               const wa = (t.whatsapp || '').replace(/[^0-9]/g, '')
-              const mapsUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`HnM Store ${t.address}`)}`
 
               return (
                 <div
@@ -72,7 +82,7 @@ export default function HomePage() {
                   {buka && (
                     <div className="flex flex-wrap gap-3 text-[10px] font-bold uppercase tracking-widest">
                       <a
-                        href={mapsUrl}
+                        href={mapsHref(t)}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="inline-flex items-center gap-2 border-2 border-zinc-200 px-5 py-3 rounded-full hover:border-black transition-all"

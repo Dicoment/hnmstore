@@ -64,7 +64,7 @@ export function getWhatsAppConfig() {
 export function getTokos() {
   return cached('toko', 30 * 1000, async () => {
     const r = await pool.query(
-      `SELECT id, name, slug, address, whatsapp
+      `SELECT id, name, slug, address, whatsapp, maps_url
        FROM public."Toko"
        ORDER BY sort_order, name`
     )
