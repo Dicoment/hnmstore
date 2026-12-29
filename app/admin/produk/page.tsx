@@ -6,23 +6,24 @@ import Link from 'next/link'
 import { 
   Plus, Search, Edit3, Trash2, Eye, Loader2, X, Save, 
   Square, CheckCircle2, ImageIcon, RefreshCw, Upload,
-  ChevronLeft, ChevronRight, CheckSquare, Zap
+  CheckSquare, Zap
 } from 'lucide-react'
 import MediaLibraryModal from '@/components/admin/MediaLibraryModal'
 import { uploadImage } from '@/lib/upload'
 import Pagination from '@/components/shop/Pagination'
 import ProductTypeSelect from '@/components/admin/ProductTypeSelect'
 import DescriptionEditor from '@/components/admin/DescriptionEditor'
-import { PRODUCT_TYPES, sortSizes } from '@/lib/product-types'
+import { PRODUCT_TYPES } from '@/lib/product-types'
 
 // --- DEFINISI INTERFACE ---
-interface Size { id: string; value: string }
 interface Brand { id: string; name: string }
+interface Toko { id: string; name: string }
 
 interface ProductSizeStock {
   id?: string
   stock: number
   sizeId: string
+  toko_id: string
   Size?: { value: string }
 }
 
@@ -43,15 +44,61 @@ interface Product {
   ProductSizeStock: ProductSizeStock[]
 }
 
+// Urutan ukuran: angka dulu, lalu S < M < L < XL < XXL
+const SIZE_ORDER = ['S', 'M', 'L', 'XL', 'XXL']
+const cmpSize = (a: string, b: string) => {
+  const na = Number(a), nb = Number(b)
+  const aNum = !isNaN(na), bNum = !isNaN(nb)
+  if (aNum && bNum) return na - nb
+  if (aNum) return -1
+  if (bNum) return 1
+  return SIZE_ORDER.indexOf(a) - SIZE_ORDER.indexOf(b)
+}
+
+// Chip stok per ukuran, mengikuti toko yang dipilih ('all' = dijumlahkan semua toko)
+function StockChips({ p, filterToko, tokos }: { p: Product; filterToko: string; tokos: Toko[] }) {
+  const rows = filterToko === 'all' ? p.ProductSizeStock : p.ProductSizeStock.filter((s) => s.toko_id === filterToko)
+  const bySize = new Map<string, number>()
+  rows.forEach((s) => {
+    const v = s.Size?.value ?? '?'
+    bySize.set(v, (bySize.get(v) || 0) + s.stock)
+  })
+  const chips = [...bySize.entries()].sort((a, b) => cmpSize(a[0], b[0]))
+
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap gap-1.5 max-w-sm">
+        {chips.length === 0 && (
+          <span className="text-[10px] font-bold uppercase tracking-widest text-gray-300">Belum ada stok</span>
+        )}
+        {chips.map(([v, n]) => (
+          <span key={v} className={`px-2 py-1 rounded-md text-[10px] font-bold border ${n < 5 ? 'bg-red-50 border-red-100 text-red-600' : 'bg-gray-100 border-gray-200 text-gray-500'}`}>
+            SZ {v}: {n}
+          </span>
+        ))}
+      </div>
+      {filterToko === 'all' && tokos.length > 0 && (
+        <p className="text-[10px] font-bold uppercase tracking-widest text-gray-400">
+          {tokos
+            .map((t) => `${t.name}: ${p.ProductSizeStock.filter((s) => s.toko_id === t.id).reduce((a, s) => a + s.stock, 0)}`)
+            .join(' · ')}
+        </p>
+      )}
+    </div>
+  )
+}
+
 export default function InventoryHnMStore() {
   const [products, setProducts] = useState<Product[]>([])
   const [brands, setBrands] = useState<Brand[]>([])
-  const [sizes, setSizes] = useState<Size[]>([])
+  const [tokos, setTokos] = useState<Toko[]>([])
   const [loading, setLoading] = useState(true)
   const [isSaving, setIsSaving] = useState(false)
   const [searchTerm, setSearchTerm] = useState('')
   const [filterBrand, setFilterBrand] = useState('all')
   const [filterType, setFilterType] = useState('all')
+  const [filterToko, setFilterToko] = useState('all')
+  const [filterStock, setFilterStock] = useState<'all' | 'ready' | 'empty'>('all')
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null)
   const [existingImages, setExistingImages] = useState<any[]>([])
   const [showMediaModal, setShowMediaModal] = useState(false)
@@ -71,17 +118,17 @@ export default function InventoryHnMStore() {
       setLoading(true)
       const productQuery = `
         SELECT p.id, p.name, p.slug, p.type, p.description, p.price_regular, p.price_promo, p.images, p."brandId", p."modelId", p."createdAt", b.name as "brandName", m.name as "modelName",
-        (SELECT json_agg(json_build_object('id', pss.id, 'stock', pss.stock, 'sizeId', pss."sizeId", 'Size', json_build_object('value', s.value)))
+        (SELECT json_agg(json_build_object('id', pss.id, 'stock', pss.stock, 'sizeId', pss."sizeId", 'toko_id', pss.toko_id, 'Size', json_build_object('value', s.value)))
          FROM public."ProductSizeStock" pss JOIN public."Size" s ON s.id = pss."sizeId" WHERE pss."productId" = p.id) as "vps_stocks"
         FROM public."Product" p
         LEFT JOIN public."Brand" b ON p."brandId" = b.id
         LEFT JOIN public."Model" m ON p."modelId" = m.id
         ORDER BY p."createdAt" DESC
       `;
-      const [pRes, bRes, sRes, imgRes] = await Promise.all([
+      const [pRes, bRes, tRes, imgRes] = await Promise.all([
         fetch('/api/vps-db', { method: 'POST', body: JSON.stringify({ sql: productQuery }) }).then(r => r.json()),
         fetch('/api/vps-db', { method: 'POST', body: JSON.stringify({ sql: 'SELECT * FROM public."Brand" ORDER BY name ASC' }) }).then(r => r.json()),
-        fetch('/api/vps-db', { method: 'POST', body: JSON.stringify({ sql: 'SELECT * FROM public."Size" ORDER BY value ASC' }) }).then(r => r.json()),
+        fetch('/api/shop/toko').then(r => r.json()),
         fetch('/api/media').then(r => r.json())
       ])
       const mapped = (pRes.data || []).map((p: any) => ({
@@ -92,7 +139,8 @@ export default function InventoryHnMStore() {
         Model: { name: p.modelName || "No Model" },
         ProductSizeStock: p.vps_stocks || []
       }))
-      setProducts(mapped); setBrands(bRes.data || []); setSizes(sRes.data || []);
+      setProducts(mapped); setBrands(bRes.data || []);
+      setTokos(Array.isArray(tRes.data) ? tRes.data : [])
       if (imgRes.data) setExistingImages(imgRes.data)
     } catch (err) { console.error(err) } finally { setLoading(false) }
   }, [])
@@ -124,30 +172,27 @@ export default function InventoryHnMStore() {
     } catch (err) { alert("Gagal update massal"); } finally { setIsSaving(false); }
   }
 
-  const handleUpdateStockValue = (index: number, field: string, value: string | number) => {
-    if (!selectedProduct) return
-    const updatedStock = [...selectedProduct.ProductSizeStock]
-    if (field === 'sizeId') {
-      const selectedSize = sizes.find(sz => sz.id === value)
-      updatedStock[index] = { ...updatedStock[index], sizeId: value as string, Size: { value: selectedSize?.value || '' } }
-    } else {
-      updatedStock[index] = { ...updatedStock[index], [field]: parseInt(value as string) || 0 }
-    }
-    setSelectedProduct({ ...selectedProduct, ProductSizeStock: updatedStock })
-  }
-
   async function handleDelete(id: string) {
     if(!confirm("Hapus item?")) return;
     await fetch('/api/vps-db', { method: 'POST', body: JSON.stringify({ sql: `DELETE FROM public."Product" WHERE id = $1`, params: [id] }) });
     fetchInitialData();
   }
 
+  // Total stok produk pada toko yang dipilih ('all' = semua toko)
+  const stockInScope = useCallback(
+    (p: Product) =>
+      (filterToko === 'all' ? p.ProductSizeStock : p.ProductSizeStock.filter((s) => s.toko_id === filterToko))
+        .reduce((a, s) => a + s.stock, 0),
+    [filterToko]
+  )
+
   const filteredProducts = useMemo(() => {
     return products
       .filter(p => (p.name || '').toLowerCase().includes(searchTerm.toLowerCase()))
       .filter(p => filterBrand === 'all' || p.brand_id === filterBrand)
       .filter(p => filterType === 'all' || (p.type || 'sepatu') === filterType)
-  }, [products, searchTerm, filterBrand, filterType])
+      .filter(p => filterStock === 'all' || (filterStock === 'ready' ? stockInScope(p) > 0 : stockInScope(p) <= 0))
+  }, [products, searchTerm, filterBrand, filterType, filterStock, stockInScope])
 
   const totalPages = Math.ceil(filteredProducts.length / itemsPerPage)
   const displayProducts = useMemo(() => {
@@ -193,20 +238,19 @@ export default function InventoryHnMStore() {
     } catch (err: any) { alert(err.message || "Upload gagal!") } finally { setUploading(false) }
   }
 
+  // Hanya data produk. Stok TIDAK disentuh di sini: atur lewat halaman Stok Produk (per toko, tercatat riwayatnya).
   async function handleFullUpdate(e: React.FormEvent) {
     e.preventDefault(); if (!selectedProduct) return; setIsSaving(true)
     try {
-      await fetch('/api/vps-db', {
+      const res = await fetch('/api/vps-db', {
         method: 'POST',
         body: JSON.stringify({
           sql: `UPDATE public."Product" SET name = $1, price_regular = $2, price_promo = $3, description = $4, "brandId" = $5, "modelId" = $6, images = $7, type = $9 WHERE id = $8`,
           params: [selectedProduct.name, selectedProduct.price_regular, selectedProduct.price_promo, selectedProduct.description, selectedProduct.brand_id, selectedProduct.model_id, selectedProduct.images, selectedProduct.id, selectedProduct.type || 'sepatu']
         })
       });
-      await fetch('/api/vps-db', { method: 'POST', body: JSON.stringify({ sql: `DELETE FROM public."ProductSizeStock" WHERE "productId" = $1`, params: [selectedProduct.id] }) });
-      for (const s of selectedProduct.ProductSizeStock) {
-        await fetch('/api/vps-db', { method: 'POST', body: JSON.stringify({ sql: `INSERT INTO public."ProductSizeStock" ("productId", "sizeId", stock) VALUES ($1, $2, $3)`, params: [selectedProduct.id, s.sizeId, s.stock] }) });
-      }
+      const result = await res.json().catch(() => null)
+      if (!res.ok || result?.error) throw new Error(result?.error || `HTTP ${res.status}`)
       alert('Berhasil Update!'); setSelectedProduct(null); fetchInitialData()
     } catch (err: any) { alert(err.message) } finally { setIsSaving(false) }
   }
@@ -238,12 +282,21 @@ export default function InventoryHnMStore() {
       </div>
 
       <div className="w-full py-6 lg:py-8 space-y-6 lg:space-y-8">
-        <div className="flex flex-col md:flex-row gap-4 items-center bg-gray-50 p-4 rounded-2xl border border-gray-100 font-bold">
+        <div className="flex flex-col xl:flex-row gap-4 items-center bg-gray-50 p-4 rounded-2xl border border-gray-100 font-bold">
           <div className="relative flex-1 w-full">
             <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400" size={18} />
             <input type="text" placeholder="Cari item di gudang..." className="w-full pl-12 pr-4 py-3 bg-white border border-gray-200 rounded-xl outline-none text-xs font-bold focus:ring-1 focus:ring-black transition-all text-black" onChange={(e) => { setSearchTerm(e.target.value); setCurrentPage(1) }} />
           </div>
-          <div className="flex gap-2 w-full md:w-auto">
+          <div className="flex flex-wrap gap-2 w-full xl:w-auto">
+            <select value={filterToko} className="flex-1 bg-white border border-gray-200 rounded-xl px-4 py-3 text-xs font-bold uppercase text-black outline-none" onChange={(e) => { setFilterToko(e.target.value); setCurrentPage(1) }}>
+              <option value="all">Semua Toko</option>
+              {tokos.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+            </select>
+            <select value={filterStock} className="flex-1 bg-white border border-gray-200 rounded-xl px-4 py-3 text-xs font-bold uppercase text-black outline-none" onChange={(e) => { setFilterStock(e.target.value as 'all' | 'ready' | 'empty'); setCurrentPage(1) }}>
+              <option value="all">Semua Stok</option>
+              <option value="ready">Tersedia</option>
+              <option value="empty">Stok Habis</option>
+            </select>
             <select className="flex-1 bg-white border border-gray-200 rounded-xl px-4 py-3 text-xs font-bold uppercase text-black outline-none" onChange={(e) => { setFilterBrand(e.target.value); setCurrentPage(1) }}>
               <option value="all">Semua Brand</option>
               {brands.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
@@ -292,11 +345,7 @@ export default function InventoryHnMStore() {
                       </div>
                     </td>
                     <td className="px-6 py-5">
-                      <div className="flex flex-wrap gap-1.5 max-w-sm">
-                        {p.ProductSizeStock?.map((s, i) => (
-                          <span key={i} className={`px-2 py-1 rounded-md text-[10px] font-bold border ${s.stock < 5 ? 'bg-red-50 border-red-100 text-red-600' : 'bg-gray-100 border-gray-200 text-gray-500'}`}>SZ {s.Size?.value}: {s.stock}</span>
-                        ))}
-                      </div>
+                      <StockChips p={p} filterToko={filterToko} tokos={tokos} />
                     </td>
                     <td className="px-6 py-5 text-xs text-black font-bold">
                       {/* HARGA CORET DI TABEL ADMIN */}
@@ -340,10 +389,8 @@ export default function InventoryHnMStore() {
                     <p className="text-xs font-bold text-black mt-1">Rp {(p.price_regular || 0).toLocaleString()}</p>
                   </div>
                 </div>
-                <div className="mt-4 flex flex-wrap gap-1.5 border-t border-gray-50 pt-4">
-                  {p.ProductSizeStock?.map((s, i) => (
-                    <span key={i} className={`px-2 py-1 rounded-md text-[10px] font-bold border ${s.stock < 5 ? 'bg-red-50 border-red-100 text-red-600' : 'bg-gray-100 border-gray-200 text-gray-500'}`}>SZ {s.Size?.value}: {s.stock}</span>
-                  ))}
+                <div className="mt-4 border-t border-gray-50 pt-4">
+                  <StockChips p={p} filterToko={filterToko} tokos={tokos} />
                 </div>
                 <div className="mt-4 flex gap-2">
                   <Link href={`/produk/${p.slug}`} target="_blank" className="flex-1 flex justify-center items-center py-3 bg-gray-50 rounded-xl text-black border border-gray-100 transition-all"><Eye size={16}/></Link>
@@ -357,7 +404,9 @@ export default function InventoryHnMStore() {
 
         <div className="flex flex-col sm:flex-row items-center justify-between gap-6 pb-10 text-black">
           <p className="text-xs font-bold text-gray-400 uppercase tracking-widest shrink-0">
-            Showing {(currentPage - 1) * itemsPerPage + 1} to {Math.min(currentPage * itemsPerPage, filteredProducts.length)} of {filteredProducts.length} items
+            {filteredProducts.length === 0
+              ? 'Tidak ada produk untuk filter ini'
+              : `Showing ${(currentPage - 1) * itemsPerPage + 1} to ${Math.min(currentPage * itemsPerPage, filteredProducts.length)} of ${filteredProducts.length} items`}
           </p>
           <Pagination currentPage={currentPage} totalPages={totalPages} onChange={setCurrentPage} className="" />
         </div>
@@ -445,19 +494,33 @@ export default function InventoryHnMStore() {
                   />
                 </div>
                 
+                {/* STOK PER TOKO (hanya tampil; atur stok di halaman Stok Produk) */}
                 <div className="space-y-4">
-                  <label className="text-xs font-bold uppercase tracking-widest block text-black">Stok Varian</label>
-                  <div className="space-y-2">
-                    {selectedProduct.ProductSizeStock?.map((s, index) => (
-                      <div key={index} className="flex gap-2 items-center bg-gray-50 p-3 rounded-xl border border-transparent hover:border-black transition-all text-black">
-                        <select value={s.sizeId} onChange={(e) => handleUpdateStockValue(index, 'sizeId', e.target.value)} className="flex-1 bg-white rounded-lg p-2.5 text-xs font-bold uppercase outline-none appearance-none cursor-pointer shadow-sm text-black border-none">
-                          {sortSizes(sizes, selectedProduct.type).map(sz => <option key={sz.id} value={sz.id}>SZ {sz.value}</option>)}
-                        </select>
-                        <input type="number" value={s.stock} onChange={(e) => handleUpdateStockValue(index, 'stock', e.target.value)} className="w-20 bg-white rounded-lg p-2.5 text-xs font-bold text-center outline-none shadow-sm text-black border-none" />
-                        <button type="button" onClick={() => setSelectedProduct({...selectedProduct, ProductSizeStock: selectedProduct.ProductSizeStock.filter((_, i) => i !== index)})} className="p-2 text-gray-300 hover:text-red-500"><Trash2 size={16} /></button>
-                      </div>
-                    ))}
-                    <button type="button" onClick={() => setSelectedProduct({...selectedProduct, ProductSizeStock: [...(selectedProduct.ProductSizeStock || []), {sizeId: sizes[0]?.id, stock: 0, Size: {value: sizes[0]?.value}}]})} className="w-full py-4 border-2 border-dashed border-gray-100 rounded-xl text-xs font-bold uppercase text-gray-400 hover:border-black hover:text-black transition-all">+ Add Size Variant</button>
+                  <label className="text-xs font-bold uppercase tracking-widest block text-black">Stok per toko</label>
+                  <div className="space-y-3">
+                    {tokos.map((t) => {
+                      const rows = selectedProduct.ProductSizeStock
+                        .filter((s) => s.toko_id === t.id)
+                        .sort((a, b) => cmpSize(a.Size?.value ?? '', b.Size?.value ?? ''))
+                      return (
+                        <div key={t.id} className="bg-gray-50 p-4 rounded-xl border border-gray-100">
+                          <p className="text-xs font-bold uppercase mb-2">{t.name}</p>
+                          <div className="flex flex-wrap gap-1.5">
+                            {rows.length === 0 && (
+                              <span className="text-[10px] font-bold uppercase tracking-widest text-gray-300">Belum ada stok</span>
+                            )}
+                            {rows.map((s, i) => (
+                              <span key={i} className={`px-2 py-1 rounded-md text-[10px] font-bold border ${s.stock < 5 ? 'bg-red-50 border-red-100 text-red-600' : 'bg-white border-gray-200 text-gray-500'}`}>
+                                SZ {s.Size?.value}: {s.stock}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      )
+                    })}
+                    <Link href="/admin/stok" className="block w-full py-4 border-2 border-dashed border-gray-100 rounded-xl text-xs text-center font-bold uppercase text-gray-400 hover:border-black hover:text-black transition-all">
+                      Atur stok di halaman Stok Produk
+                    </Link>
                   </div>
                 </div>
 
