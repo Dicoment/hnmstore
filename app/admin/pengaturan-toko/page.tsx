@@ -1,132 +1,210 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { Loader2, Save, Store } from 'lucide-react'
+import { Loader2, Save, MapPin, ExternalLink, CheckCircle2, AlertCircle } from 'lucide-react'
 
-type Toko = { id: string; name: string; slug: string; address: string | null; whatsapp: string | null }
-type Notice = { id: string; type: 'ok' | 'error'; text: string }
+interface Toko {
+  id: string
+  name: string
+  slug: string
+  address: string | null
+  whatsapp: string | null
+  maps_url: string | null
+}
+
+// Link untuk tes buka peta (link Google Maps atau koordinat)
+function mapsHref(value: string, address: string) {
+  const v = value.trim()
+  if (/^https?:\/\//i.test(v)) return v
+  if (/^-?\d+(\.\d+)?\s*,\s*-?\d+(\.\d+)?$/.test(v)) {
+    return `https://www.google.com/maps?q=${encodeURIComponent(v.replace(/\s+/g, ''))}`
+  }
+  if (address.trim()) {
+    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(address)}`
+  }
+  return ''
+}
+
+function TokoCard({ toko, onSaved }: { toko: Toko; onSaved: (t: Toko) => void }) {
+  const [name, setName] = useState(toko.name)
+  const [address, setAddress] = useState(toko.address ?? '')
+  const [whatsapp, setWhatsapp] = useState(toko.whatsapp ?? '')
+  const [maps, setMaps] = useState(toko.maps_url ?? '')
+  const [saving, setSaving] = useState(false)
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+
+  const lengkap = !!(address.trim() && whatsapp.trim() && maps.trim())
+  const href = maps.trim() ? mapsHref(maps, address) : ''
+
+  const simpan = async () => {
+    setSaving(true)
+    setMsg(null)
+    try {
+      const res = await fetch('/api/admin/toko', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: toko.id, name, address, whatsapp, maps_url: maps }),
+      })
+      const json = await res.json()
+      if (!res.ok) {
+        setMsg({ ok: false, text: json.error || 'Gagal menyimpan' })
+      } else {
+        const t: Toko = json.data
+        setName(t.name)
+        setAddress(t.address ?? '')
+        setWhatsapp(t.whatsapp ?? '')
+        setMaps(t.maps_url ?? '')
+        onSaved(t)
+        setMsg({ ok: true, text: 'Tersimpan' })
+      }
+    } catch {
+      setMsg({ ok: false, text: 'Gagal menyimpan, coba lagi' })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const input = 'w-full rounded-lg border border-gray-200 bg-white px-3 py-2.5 text-sm text-gray-900 outline-none focus:border-gray-900 transition-colors'
+  const label = 'block text-sm font-medium text-gray-700 mb-1.5'
+  const hint = 'text-xs text-gray-400 mt-1.5 leading-relaxed'
+
+  return (
+    <div className="rounded-xl border border-gray-200 bg-white">
+      <div className="flex items-center justify-between px-5 py-4 border-b border-gray-100">
+        <div>
+          <p className="text-base font-semibold text-gray-900">{toko.name}</p>
+          <p className="text-xs text-gray-400">{toko.slug}</p>
+        </div>
+        {lengkap ? (
+          <span className="inline-flex items-center gap-1.5 text-xs text-green-700 bg-green-50 px-2.5 py-1 rounded-full">
+            <CheckCircle2 size={13} /> Lengkap
+          </span>
+        ) : (
+          <span className="inline-flex items-center gap-1.5 text-xs text-amber-700 bg-amber-50 px-2.5 py-1 rounded-full">
+            <AlertCircle size={13} /> Belum lengkap
+          </span>
+        )}
+      </div>
+
+      <div className="p-5 space-y-5">
+        <div>
+          <label className={label}>Nama toko</label>
+          <input className={input} value={name} maxLength={50} onChange={(e) => setName(e.target.value)} />
+        </div>
+
+        <div>
+          <label className={label}>Alamat</label>
+          <textarea
+            className={`${input} min-h-24 resize-y`}
+            value={address}
+            maxLength={300}
+            onChange={(e) => setAddress(e.target.value)}
+            placeholder="Contoh: Ds. Banyuputih RT 17/05, Kalinyamatan, Jepara"
+          />
+          <p className={hint}>Toko baru tampil di website pembeli setelah alamatnya diisi.</p>
+        </div>
+
+        <div>
+          <label className={label}>Nomor WhatsApp</label>
+          <input
+            className={input}
+            value={whatsapp}
+            inputMode="tel"
+            onChange={(e) => setWhatsapp(e.target.value)}
+            placeholder="08123456789"
+          />
+          <p className={hint}>Boleh diawali 0, otomatis diubah jadi 62. Pesanan pembeli dikirim ke nomor ini.</p>
+        </div>
+
+        <div>
+          <label className={label}>Titik lokasi Google Maps</label>
+          <div className="flex gap-2">
+            <input
+              className={input}
+              value={maps}
+              onChange={(e) => setMaps(e.target.value)}
+              placeholder="https://maps.app.goo.gl/... atau -6.5897, 110.6718"
+            />
+            {href && (
+              <a
+                href={href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="shrink-0 inline-flex items-center gap-1.5 rounded-lg border border-gray-200 px-3 text-sm text-gray-700 hover:border-gray-900 transition-colors"
+                title="Tes buka di Google Maps"
+              >
+                <ExternalLink size={14} /> Tes
+              </a>
+            )}
+          </div>
+          <p className={hint}>
+            Buka Google Maps, cari lokasi toko, tekan <span className="text-gray-600">Bagikan</span>, lalu{' '}
+            <span className="text-gray-600">Salin link</span> dan tempel di sini. Boleh juga tempel angka koordinatnya.
+          </p>
+        </div>
+      </div>
+
+      <div className="flex items-center gap-3 px-5 py-4 border-t border-gray-100">
+        <button
+          onClick={simpan}
+          disabled={saving}
+          className="inline-flex items-center gap-2 rounded-lg bg-gray-900 px-4 py-2.5 text-sm font-medium text-white hover:bg-gray-700 disabled:opacity-50 transition-colors"
+        >
+          {saving ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />}
+          Simpan
+        </button>
+        {msg && (
+          <span className={`text-sm ${msg.ok ? 'text-green-700' : 'text-red-600'}`}>{msg.text}</span>
+        )}
+      </div>
+    </div>
+  )
+}
 
 export default function PengaturanTokoPage() {
   const [tokos, setTokos] = useState<Toko[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [savingId, setSavingId] = useState('')
-  const [notice, setNotice] = useState<Notice | null>(null)
 
   useEffect(() => {
-    fetch('/api/admin/toko', { cache: 'no-store' })
+    fetch('/api/admin/toko')
       .then(async (r) => {
-        const json = await r.json().catch(() => ({}))
-        if (!r.ok) throw new Error(json.error || 'Gagal memuat data toko')
-        setTokos(json.data)
+        const j = await r.json()
+        if (!r.ok) throw new Error(j.error || 'Gagal memuat')
+        setTokos(j.data || [])
       })
       .catch((e) => setError(e.message))
       .finally(() => setLoading(false))
   }, [])
 
-  // Pesan hilang sendiri setelah 4 detik
-  useEffect(() => {
-    if (!notice) return
-    const t = setTimeout(() => setNotice(null), 4000)
-    return () => clearTimeout(t)
-  }, [notice])
-
-  const edit = (id: string, field: 'name' | 'address' | 'whatsapp', value: string) =>
-    setTokos((prev) => prev.map((t) => (t.id === id ? { ...t, [field]: value } : t)))
-
-  const save = async (t: Toko) => {
-    setSavingId(t.id)
-    setNotice(null)
-    try {
-      const res = await fetch('/api/admin/toko', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: t.id, name: t.name, address: t.address ?? '', whatsapp: t.whatsapp ?? '' })
-      })
-      const json = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(json.error || 'Gagal menyimpan')
-      // Pakai data dari server (nomor WA sudah dirapikan jadi awalan 62)
-      setTokos((prev) => prev.map((x) => (x.id === t.id ? json.data : x)))
-      setNotice({ id: t.id, type: 'ok', text: `${json.data.name} tersimpan` })
-    } catch (e: any) {
-      setNotice({ id: t.id, type: 'error', text: e?.message || 'Gagal menyimpan' })
-    } finally {
-      setSavingId('')
-    }
-  }
-
-  const input =
-    'w-full px-4 py-3 border border-zinc-300 rounded-md text-sm outline-none focus:border-zinc-900 transition-colors bg-white'
-
-  if (loading) {
-    return (
-      <div className="h-screen flex items-center justify-center gap-3 text-sm text-zinc-500">
-        <Loader2 className="animate-spin" size={18} /> Memuat data toko...
-      </div>
-    )
-  }
-
   return (
-    <div className="min-h-screen bg-white text-zinc-900 font-sans px-4 lg:px-10 py-8 pb-32">
-      <div className="max-w-3xl space-y-6">
-        <div>
-          <h1 className="text-xl lg:text-2xl font-semibold tracking-tight">Pengaturan toko</h1>
-          <p className="text-sm text-zinc-500 mt-1">
-            Alamat dan nomor WhatsApp dipakai di struk, dan nanti di website pembeli.
-          </p>
-        </div>
-
-        {error && <p className="text-sm text-red-600 border border-red-200 bg-red-50 rounded-md p-3">{error}</p>}
-
-        {tokos.map((t) => (
-          <div key={t.id} className="border border-zinc-200 rounded-md p-5 space-y-4">
-            <div className="flex items-center gap-2 text-sm font-medium text-zinc-500">
-              <Store size={16} /> {t.slug}
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-sm text-zinc-700">Nama toko</label>
-              <input className={input} value={t.name} maxLength={50} onChange={(e) => edit(t.id, 'name', e.target.value)} />
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-sm text-zinc-700">Alamat</label>
-              <textarea
-                className={`${input} min-h-24`}
-                value={t.address ?? ''}
-                maxLength={300}
-                placeholder="Contoh: Jl. Raya Banyuputih No. 1, Kalinyamatan, Jepara"
-                onChange={(e) => edit(t.id, 'address', e.target.value)}
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-sm text-zinc-700">Nomor WhatsApp</label>
-              <input
-                className={input}
-                inputMode="tel"
-                value={t.whatsapp ?? ''}
-                placeholder="Contoh: 081234567890"
-                onChange={(e) => edit(t.id, 'whatsapp', e.target.value)}
-              />
-              <p className="text-xs text-zinc-400">Boleh diawali 0, otomatis diubah jadi 62.</p>
-            </div>
-
-            <div className="flex items-center gap-3">
-              <button
-                onClick={() => save(t)}
-                disabled={savingId === t.id}
-                className="inline-flex items-center gap-2 bg-zinc-900 text-white px-5 py-2.5 rounded-md text-sm hover:bg-zinc-800 disabled:bg-zinc-400 transition-colors"
-              >
-                {savingId === t.id ? <Loader2 className="animate-spin" size={15} /> : <Save size={15} />} Simpan
-              </button>
-              {notice?.id === t.id && (
-                <span className={`text-sm ${notice.type === 'ok' ? 'text-emerald-600' : 'text-red-600'}`}>{notice.text}</span>
-              )}
-            </div>
-          </div>
-        ))}
+    <div className="max-w-6xl mx-auto p-4 md:p-8">
+      <div className="mb-8">
+        <h1 className="text-2xl font-semibold text-gray-900 flex items-center gap-2">
+          <MapPin size={22} className="text-gray-400" /> Pengaturan toko
+        </h1>
+        <p className="text-sm text-gray-500 mt-1">
+          Alamat, WhatsApp, dan titik lokasi dipakai di struk dan di website pembeli.
+        </p>
       </div>
+
+      {loading ? (
+        <div className="flex justify-center py-24">
+          <Loader2 className="animate-spin text-gray-400" size={28} />
+        </div>
+      ) : error ? (
+        <p className="text-sm text-red-600">{error}</p>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+          {tokos.map((t) => (
+            <TokoCard
+              key={t.id}
+              toko={t}
+              onSaved={(n) => setTokos((prev) => prev.map((x) => (x.id === n.id ? n : x)))}
+            />
+          ))}
+        </div>
+      )}
     </div>
   )
 }
