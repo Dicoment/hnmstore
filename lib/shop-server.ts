@@ -30,8 +30,21 @@ async function cached<T>(key: string, ttlMs: number, load: () => Promise<T>): Pr
   return data
 }
 
-// Ukuran: angka (sepatu) dulu, lalu baju S < M < L < XL < XXL
-const SIZE_ORDER = `CASE s.value WHEN 'S' THEN 1 WHEN 'M' THEN 2 WHEN 'L' THEN 3 WHEN 'XL' THEN 4 WHEN 'XXL' THEN 5 ELSE 0 END, s.value`
+// Urutan ukuran: angka (sepatu) dulu, lalu baju S < M < L < XL < XXL
+const SIZE_RANK = `CASE s.value WHEN 'S' THEN 1 WHEN 'M' THEN 2 WHEN 'L' THEN 3 WHEN 'XL' THEN 4 WHEN 'XXL' THEN 5 ELSE 0 END`
+
+// Ukuran yang ada stoknya, satu kali per ukuran (walau ada di dua toko).
+// asObject = true  -> [{ size: '40' }, ...]
+// asObject = false -> ['40', ...]
+const availableSizes = (productId: string, asObject: boolean) => `(
+  SELECT json_agg(${asObject ? `json_build_object('size', z.value)` : 'z.value'} ORDER BY z.ord, z.value)
+  FROM (
+    SELECT DISTINCT s.value, ${SIZE_RANK} AS ord
+    FROM public."ProductSizeStock" pss
+    JOIN public."Size" s ON s.id = pss."sizeId"
+    WHERE pss."productId" = ${productId} AND pss.stock > 0
+  ) z
+)`
 
 // ---------- WHATSAPP ----------
 export function getWhatsAppConfig() {
@@ -43,6 +56,18 @@ export function getWhatsAppConfig() {
        LIMIT 1`
     )
     return r.rows[0] ?? null
+  })
+}
+
+// ---------- TOKO (nama, alamat, WhatsApp) ----------
+export function getTokos() {
+  return cached('toko', 30 * 1000, async () => {
+    const r = await pool.query(
+      `SELECT id, name, slug, address, whatsapp
+       FROM public."Toko"
+       ORDER BY sort_order, name`
+    )
+    return r.rows
   })
 }
 
@@ -65,10 +90,7 @@ export function getHomeProducts() {
       `SELECT
          t.id, t.name, t.slug, t.price_regular, t.price_promo, t.images,
          t."brandName", t."brandSlug",
-         (SELECT json_agg(json_build_object('size', s.value) ORDER BY ${SIZE_ORDER})
-          FROM public."ProductSizeStock" pss
-          JOIN public."Size" s ON s.id = pss."sizeId"
-          WHERE pss."productId" = t.id AND pss.stock > 0) AS "available_sizes"
+         ${availableSizes('t.id', true)} AS "available_sizes"
        FROM (
          SELECT
            p.id, p.name, p.slug, p.price_regular, p.price_promo, p.images,
@@ -95,10 +117,7 @@ export function getNewArrivals() {
       `SELECT 
          p.id, p.name, p.slug, p.price_regular, p.images AS "productImages", 
          p."createdAt", b.name AS "brandName",
-         (SELECT json_agg(json_build_object('size', s.value))
-          FROM public."ProductSizeStock" pss 
-          JOIN public."Size" s ON s.id = pss."sizeId" 
-          WHERE pss."productId" = p.id AND pss.stock > 0) AS "available_sizes"
+         ${availableSizes('p.id', true)} AS "available_sizes"
        FROM public."Product" p
        LEFT JOIN public."Brand" b ON p."brandId" = b.id
        WHERE p.draft = false
@@ -110,16 +129,28 @@ export function getNewArrivals() {
 }
 
 // ---------- DETAIL PRODUK (+ produk terkait) ----------
+// v_stocks: satu baris per ukuran, berisi total stok dan rincian per toko
 export function getProductDetail(slug: string) {
   return cached(`detail:${slug}`, 15 * 1000, async () => {
     const r = await pool.query(
       `SELECT
          p.id, p.name, p.slug, p.description, p.price_regular, p.price_promo, p.images,
          p."brandId", p."modelId", b.name AS "brandName", m.name AS "modelName",
-         (SELECT json_agg(json_build_object('stock', pss.stock, 'Size', json_build_object('value', s.value)) ORDER BY s.value ASC)
-          FROM public."ProductSizeStock" pss 
-          JOIN public."Size" s ON s.id = pss."sizeId" 
-          WHERE pss."productId" = p.id) AS "v_stocks"
+         (SELECT json_agg(
+                   json_build_object('stock', z.total, 'Size', json_build_object('value', z.value), 'tokos', z.tokos)
+                   ORDER BY z.ord, z.value
+                 )
+          FROM (
+            SELECT s.value,
+                   ${SIZE_RANK} AS ord,
+                   SUM(pss.stock)::int AS total,
+                   json_agg(json_build_object('id', t.id, 'name', t.name, 'stock', pss.stock) ORDER BY t.sort_order) AS tokos
+            FROM public."ProductSizeStock" pss
+            JOIN public."Size" s ON s.id = pss."sizeId"
+            JOIN public."Toko" t ON t.id = pss.toko_id
+            WHERE pss."productId" = p.id
+            GROUP BY s.value
+          ) z) AS "v_stocks"
        FROM public."Product" p
        LEFT JOIN public."Brand" b ON p."brandId" = b.id
        LEFT JOIN public."Model" m ON p."modelId" = m.id
@@ -132,10 +163,7 @@ export function getProductDetail(slug: string) {
 
     const rel = await pool.query(
       `SELECT p.id, p.name, p.slug, p.images, p.price_regular, p.price_promo, b.name AS "brandName",
-         (SELECT json_agg(json_build_object('size', s.value))
-          FROM public."ProductSizeStock" pss 
-          JOIN public."Size" s ON s.id = pss."sizeId" 
-          WHERE pss."productId" = p.id AND pss.stock > 0) AS "available_sizes"
+         ${availableSizes('p.id', true)} AS "available_sizes"
        FROM public."Product" p
        LEFT JOIN public."Brand" b ON p."brandId" = b.id 
        WHERE p."brandId" = $1 AND p.id != $2 AND p.draft = false
@@ -210,10 +238,7 @@ export function getCatalog(opts: { brand: string; model: string; tipe: string; s
 
     const productSql = `
       SELECT p.id, p.name, p.slug, p.price_regular, p.price_promo, p.images, b.name AS "brandName",
-        (SELECT json_agg(s.value ORDER BY ${SIZE_ORDER})
-         FROM public."ProductSizeStock" pss
-         JOIN public."Size" s ON s.id = pss."sizeId"
-         WHERE pss."productId" = p.id AND pss.stock > 0) AS sizes
+        ${availableSizes('p.id', false)} AS sizes
       FROM public."Product" p
       LEFT JOIN public."Brand" b ON p."brandId" = b.id
       LEFT JOIN public."Model" m ON p."modelId" = m.id
